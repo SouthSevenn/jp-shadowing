@@ -4,6 +4,12 @@ import { TextToSpeech } from '@capacitor-community/text-to-speech';
 import { SpeechRecognition } from '@capacitor-community/speech-recognition';
 import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
+import { App } from '@capacitor/app';
+
+// Once a listener is registered, Android's back button no longer closes the
+// app by itself; the handler decides (and calls exitApp when it should).
+export const onBackButton = (handler) => App.addListener('backButton', handler);
+export const exitApp = () => App.exitApp();
 
 // The plugin never settles speak() when the utterance is stopped, so the
 // current one is settled here (with null) whenever it is cut off.

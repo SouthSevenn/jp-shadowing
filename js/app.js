@@ -778,6 +778,16 @@ function bind() {
 bind();
 render();
 
+// Android back button: leave the current round, then go back to 练习, then exit.
+nativeApi().then((n) => {
+  if (!n) return;
+  n.onBackButton(() => {
+    if (state.tab === 'practice' && state.session) actions.quit();
+    else if (state.tab !== 'practice') switchTab('practice');
+    else n.exitApp();
+  });
+});
+
 navigator.storage?.persist?.().catch(() => {});
 if ('serviceWorker' in navigator && !isNative && (location.protocol === 'https:' || location.hostname === 'localhost')) {
   navigator.serviceWorker.register('./sw.js').catch(() => {});
