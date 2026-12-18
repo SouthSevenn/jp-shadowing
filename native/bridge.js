@@ -10,6 +10,8 @@ import { App } from '@capacitor/app';
 // app by itself; the handler decides (and calls exitApp when it should).
 export const onBackButton = (handler) => App.addListener('backButton', handler);
 export const exitApp = () => App.exitApp();
+// The app comes back to the front (from the background or another app).
+export const onResume = (handler) => App.addListener('resume', handler);
 
 // The plugin never settles speak() when the utterance is stopped, so the
 // current one is settled here (with null) whenever it is cut off.

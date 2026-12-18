@@ -8,7 +8,7 @@ import * as recorder from './recorder.js';
 import { scoreSpeech } from './score.js';
 import { rubyHtml, hintNotes } from './furigana.js';
 
-const VERSION = '0.4.1';
+const VERSION = '0.4.2';
 const REPO = 'SouthSevenn/jp-shadowing';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -784,6 +784,7 @@ function viewSettings() {
       <button class="btn primary" data-action="gh-sync">保存并同步</button>
       ${gh.lastSync ? `<span class="muted">上次同步：${fmtTime(gh.lastSync)}</span>` : ''}
     </div>
+    <label class="check"><input type="checkbox" data-setting="autoSync" ${st.autoSync ? 'checked' : ''}>打开 App、切回 App 时自动同步</label>
     <details>
       <summary>怎么生成只读令牌？</summary>
       <ol>
@@ -901,6 +902,34 @@ async function ghSync(fromForm) {
   }
   toast(state.msg.text);
   render();
+}
+
+// Quietly pulls the 千句帐 when the app opens or comes back to the front, at
+// most once a minute. Only says something when sentences changed; problems
+// (offline, expired token) show when syncing by hand.
+let autoSyncing = false;
+async function autoSync() {
+  const gh = store.getGithub();
+  if (!store.getSettings().autoSync || !gh.token || !gh.owner || !gh.repo || autoSyncing) return;
+  if (gh.lastSync && Date.now() - new Date(gh.lastSync).getTime() < 60 * 1000) return;
+  if (navigator.onLine === false) return;
+  autoSyncing = true;
+  try {
+    const list = parseSentences(await fetchGithubFile(gh));
+    if (!list.length) return;
+    const r = store.importSentences(list, 'github', { replaceSrc: true });
+    store.setGithub({ lastSync: new Date().toISOString() });
+    const changed = [r.added && `新增 ${r.added} 句`, r.updated && `更新 ${r.updated} 句`, r.removed && `删除 ${r.removed} 句`].filter(Boolean);
+    if (changed.length) toast(`千句帐自动同步了：${changed.join('，')}`);
+    // Redraw unless that would get in the way (typing, listening, recording).
+    const typing = document.activeElement?.matches?.('input, textarea, select');
+    const busy = hold || state.shadow.listening || state.shadow.recording || state.session?.listening;
+    if (state.tab !== 'settings' && !typing && !busy) render();
+  } catch {
+    // stay quiet; the manual sync button shows what is wrong
+  } finally {
+    autoSyncing = false;
+  }
 }
 
 async function exportBackup() {
@@ -1199,10 +1228,15 @@ function bind() {
 
 bind();
 render();
+autoSync();
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') autoSync();
+});
 
 // Android back button: leave the current round, then go back to 练习, then exit.
 nativeApi().then((n) => {
   if (!n) return;
+  n.onResume(() => autoSync());
   n.onBackButton(() => {
     if (state.shadow.recording) toggleRecord();
     else if (state.tab === 'practice' && state.session) actions.quit();
