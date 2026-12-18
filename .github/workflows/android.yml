@@ -43,6 +43,15 @@ jobs:
           sed -i "s/versionCode 1$/versionCode ${{ github.run_number }}/; s/versionName \"1.0\"/versionName \"$VERSION\"/" android/app/build.gradle
           grep -nE "versionCode|versionName|applicationId" android/app/build.gradle
 
+      - name: Microphone permissions for in-app recording
+        # The WebView asks for both before it lets the page record; one that the
+        # manifest does not declare counts as denied.
+        run: |
+          M=android/app/src/main/AndroidManifest.xml
+          sed -i 's#<uses-permission android:name="android.permission.INTERNET" />#&\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />#' "$M"
+          grep -n "uses-permission" "$M"
+          grep -q MODIFY_AUDIO_SETTINGS "$M"
+
       - name: Signing config
         run: |
           cat >> android/app/build.gradle <<'EOF'

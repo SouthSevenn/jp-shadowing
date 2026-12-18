@@ -4,8 +4,9 @@ import * as speech from './speech.js';
 import { fetchGithubFile } from './github.js';
 import { DEMO_TEXT } from './demo.js';
 import { isNative, nativeApi } from './platform.js';
+import * as recorder from './recorder.js';
 
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
 const REPO = 'SouthSevenn/jp-shadowing';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -17,8 +18,9 @@ const state = {
   tab: 'practice',
   scope: 'all',
   session: null, // { queue, total, done, wrong, revealed, heard, listening }
-  shadow: { id: null, looping: false, hideJa: false, peek: false },
-  lib: { q: '', open: null },
+  // level: which 熟练度 to step through ('all' or '0'–'3'); heard: last 🎤 result { id, text, value }
+  shadow: { id: null, looping: false, hideJa: false, peek: false, level: 'all', heard: null, listening: false, recording: false },
+  lib: { q: '', open: null, level: 'all' },
   msg: null, // { kind: 'ok' | 'err' | 'info', text } on the import page
 };
 let loopToken = 0;
@@ -54,6 +56,23 @@ async function say(text, slow = false) {
   if (ok === false) toast('没有朗读出声音。去「导入·设置」看看日语语音，或者调大音量。');
   return ok;
 }
+
+// Self-rated 熟练度; 0 means not rated yet.
+const LEVELS = ['未评', '生疏', '能说', '熟练'];
+const levelBadge = (lv) => (lv ? `<span class="badge lv${lv}">${LEVELS[lv]}</span>` : '');
+const levelMatch = (filter) => (s) => filter === 'all' || store.getLevel(s.id) === Number(filter);
+
+function levelChips(current, action) {
+  const all = store.getSentences();
+  const counts = [0, 0, 0, 0];
+  for (const s of all) counts[store.getLevel(s.id)]++;
+  const opts = [['all', '全部', all.length], ...LEVELS.map((name, i) => [String(i), name, counts[i]])];
+  return `<div class="chips" role="group" aria-label="按熟练度筛选">${opts.map(([v, name, n]) => `
+    <button class="chip ${v === String(current) ? 'on' : ''} ${Number(v) > 0 ? `lv${v}` : ''}" data-action="${action}" data-v="${v}">${name}<small>${n}</small></button>`).join('')}
+  </div>`;
+}
+
+const scoreTag = (p) => `<span class="score ${p >= 85 ? 'good' : p >= 60 ? 'mid' : 'low'}">${p} 分</span>`;
 
 function statusOf(id) {
   const p = store.getProgress(id);
@@ -142,11 +161,7 @@ const currentCard = () => state.session && store.getSentence(state.session.queue
 
 function heardBlock(text, answer) {
   if (!text) return '<div class="heard">没听清，再说一次试试？</div>';
-  let score = '';
-  if (answer) {
-    const p = speech.similarity(text, answer);
-    score = `<span class="score ${p >= 85 ? 'good' : p >= 60 ? 'mid' : 'low'}">相似度 ${p}%</span>`;
-  }
+  const score = answer ? scoreTag(speech.similarity(text, answer)) : '';
   return `<div class="heard"><span class="tag">你说的</span><span lang="ja">${esc(text)}</span>${score}</div>`;
 }
 
@@ -185,7 +200,7 @@ function viewCard() {
   <article class="card flash">
     <div class="meta">
       <span class="badge ${isNew ? 'new' : 'due'}">${isNew ? '新句' : '复习'}</span>
-      <span>${esc(s.section || '')}</span><span>${esc(labelId(s))}</span>
+      <span>${esc(s.section || '')}</span><span>${esc(labelId(s))}</span>${levelBadge(store.getLevel(id))}
     </div>
     <p class="zh" lang="zh-CN">${esc(s.zh || '（没有中文）')}</p>
     ${ses.heard != null ? heardBlock(ses.heard, ses.revealed ? s.ja : null) : ''}
@@ -232,11 +247,14 @@ function grade(ok) {
 
 async function listen() {
   const ses = state.session;
+  const s = currentCard();
   ses.listening = true;
   speech.stop();
   render();
   try {
-    ses.heard = await speech.listen();
+    const text = await speech.listen();
+    if (text && s) store.recordScore(s.id, speech.similarity(text, s.ja));
+    if (ses.queue[0] === s?.id) ses.heard = text;
   } catch (e) {
     toast(e.message);
   } finally {
@@ -247,26 +265,45 @@ async function listen() {
 
 // ----- shadowing
 
+// The sentences prev/next steps through: those at the chosen 熟练度, plus the
+// current one (so rating it doesn't make it jump away).
+function shadowNav() {
+  const sh = state.shadow;
+  const match = levelMatch(sh.level);
+  return store.getSentences().filter((s) => s.id === sh.id || match(s));
+}
+
 function currentShadow() {
-  const list = store.getSentences();
-  if (!list.length) return null;
-  let s = state.shadow.id && store.getSentence(state.shadow.id);
+  const sh = state.shadow;
+  let s = sh.id && store.getSentence(sh.id);
   if (!s) {
-    s = list[0];
-    state.shadow.id = s.id;
+    s = store.getSentences().find(levelMatch(sh.level)) || null;
+    sh.id = s ? s.id : null;
   }
   return s;
 }
 
 function viewShadow() {
-  const s = currentShadow();
-  if (!s) return viewEmpty();
-  const st = store.getSettings();
+  if (!store.getSentences().length) return viewEmpty();
   const sh = state.shadow;
-  const list = store.getSentences();
+  const chips = levelChips(sh.level, 'sh-level');
+  const s = currentShadow();
+  if (!s) {
+    return `${chips}
+    <div class="card empty"><p class="muted">「${LEVELS[Number(sh.level)] || ''}」这一档还没有句子。跟读时在下面的「熟练度」给句子分档，这里就能只练某一档。</p></div>`;
+  }
+  const st = store.getSettings();
+  const list = shadowNav();
   const idx = list.findIndex((x) => x.id === s.id);
   const hidden = sh.hideJa && !sh.peek;
+  const lv = store.getLevel(s.id);
+  const sc = store.getScore(s.id);
+  const heard = sh.heard && sh.heard.id === s.id ? sh.heard : null;
+  const mine = recorder.lastRecording();
+  const hasMine = !!mine && mine.id === s.id;
+  const busy = sh.looping || sh.listening || sh.recording;
   return `
+  ${chips}
   <div class="shadow-nav">
     <button class="btn small" data-action="sh-move" data-d="-1" ${idx <= 0 ? 'disabled' : ''}>‹ 上一句</button>
     <select data-change="sh-pick" aria-label="选句子">
@@ -275,19 +312,49 @@ function viewShadow() {
     <button class="btn small" data-action="sh-move" data-d="1" ${idx >= list.length - 1 ? 'disabled' : ''}>下一句 ›</button>
   </div>
   <article class="card flash">
-    <div class="meta"><span>${esc(s.section || '')}</span><span>${esc(labelId(s))}</span></div>
+    <div class="meta"><span>${esc(s.section || '')}</span><span>${esc(labelId(s))}</span>${levelBadge(lv)}</div>
     <p class="zh" lang="zh-CN">${esc(s.zh)}</p>
     <p class="ja ${hidden ? 'masked' : ''}" lang="ja" data-action="sh-peek">${esc(s.ja)}</p>
     ${s.hint && !hidden ? `<p class="hint"><span>读音</span>${esc(s.hint)}</p>` : ''}
     ${sh.hideJa ? `<p class="muted">${hidden ? '点模糊的日语可以偷看一眼' : '再点一下日语就藏起来'}</p>` : ''}
+    ${heard ? (heard.text
+      ? `<div class="heard"><span class="tag">识别到</span><span lang="ja">${esc(heard.text)}</span>${scoreTag(heard.value)}</div>`
+      : '<div class="heard">没听清，再读一次试试？</div>') : ''}
   </article>
+
   <div class="counter">${counterHtml(s.id)}</div>
   <div class="actions">
-    <button class="btn" data-action="sh-play" ${sh.looping ? 'disabled' : ''}>▶ 播放一次</button>
-    <button class="btn ${sh.looping ? 'active' : 'primary'}" data-action="sh-loop">${sh.looping ? '■ 停止' : '🔁 循环跟读'}</button>
+    <button class="btn" data-action="sh-play" ${busy ? 'disabled' : ''}>▶ 播放一次</button>
+    <button class="btn ${sh.looping ? 'active' : 'primary'}" data-action="sh-loop" ${sh.listening || sh.recording ? 'disabled' : ''}>${sh.looping ? '■ 停止' : '🔁 循环跟读'}</button>
     <button class="btn" data-action="sh-plus">+1 遍</button>
     <button class="btn" data-action="sh-hide">${sh.hideJa ? '显示日语' : '隐藏日语'}</button>
   </div>
+
+  <section class="card tools">
+    <div class="tool">
+      <span class="tool-label">熟练度</span>
+      <div class="seg">${[1, 2, 3].map((v) => `<button class="seg-btn lv${v} ${lv === v ? 'on' : ''}" data-action="set-level" data-v="${v}">${LEVELS[v]}</button>`).join('')}</div>
+    </div>
+    ${speech.srSupported ? `
+    <div class="tool">
+      <span class="tool-label">发音打分</span>
+      <div class="tool-body">
+        <button class="btn small" data-action="sh-listen" ${busy ? 'disabled' : ''}>${sh.listening ? '正在听…' : '🎤 读一遍打分'}</button>
+        <span class="muted">${sc ? `最高 ${sc.best} 分 · 上次 ${sc.last} 分` : '还没打过分'}</span>
+      </div>
+    </div>` : ''}
+    ${recorder.recSupported ? `
+    <div class="tool">
+      <span class="tool-label">录音</span>
+      <div class="tool-body">
+        <button class="btn small ${sh.recording ? 'rec-on' : ''}" data-action="sh-rec" ${sh.looping || sh.listening ? 'disabled' : ''}>${sh.recording ? '■ 停止 <span id="rec-time">0:00</span>' : '● 录音'}</button>
+        <button class="btn small" data-action="sh-mine" ${hasMine && !busy ? '' : 'disabled'}>▶ 听我的</button>
+        <button class="btn small" data-action="sh-compare" ${hasMine && !busy ? '' : 'disabled'}>⇄ 原音 + 我的</button>
+      </div>
+    </div>` : ''}
+    <p class="muted tools-note">打分：手机把你读的话识别成文字，和原句比对。录音只保留最近一次。</p>
+  </section>
+
   <label class="field"><span>速度</span>
     <div class="range-row"><input type="range" min="0.5" max="1.3" step="0.05" value="${st.rate}" data-setting="rate"><output data-out="rate">${st.rate.toFixed(2)}x</output></div>
   </label>
@@ -314,6 +381,96 @@ function stopLoop() {
   speech.stop();
 }
 
+// Recording, playback of it, and TTS all stop before anything else makes a sound.
+let recTimer = 0;
+
+function afterRecordStop() {
+  clearInterval(recTimer);
+  state.shadow.recording = false;
+  if (state.tab === 'shadow') render();
+}
+
+function stopMedia() {
+  recorder.stopPlayback();
+  if (recorder.isRecording()) recorder.stop().then(afterRecordStop);
+}
+
+async function toggleRecord() {
+  const sh = state.shadow;
+  if (sh.recording) {
+    const r = await recorder.stop();
+    afterRecordStop();
+    if (r && state.tab === 'shadow' && currentShadow()?.id === r.id) playMine();
+    return;
+  }
+  const s = currentShadow();
+  if (!s) return;
+  stopLoop();
+  try {
+    await recorder.start(s.id, {
+      onAutoStop: () => {
+        afterRecordStop();
+        toast('录满 30 秒，自动停了');
+      },
+    });
+  } catch (e) {
+    toast(e.message);
+    return;
+  }
+  sh.recording = true;
+  const t0 = Date.now();
+  clearInterval(recTimer);
+  recTimer = setInterval(() => {
+    const el = $('#rec-time');
+    const sec = Math.floor((Date.now() - t0) / 1000);
+    if (el) el.textContent = `${Math.floor(sec / 60)}:${pad(sec % 60)}`;
+  }, 250);
+  render();
+}
+
+async function playMine() {
+  const s = currentShadow();
+  const r = recorder.lastRecording();
+  if (!s || !r || r.id !== s.id) return;
+  speech.stop();
+  if ((await recorder.play(r)) === false) toast('录音放不出来，再录一次试试。');
+}
+
+async function compareWithOriginal() {
+  const s = currentShadow();
+  const r = recorder.lastRecording();
+  if (!s || !r || r.id !== s.id) return;
+  recorder.stopPlayback();
+  const ok = await say(s.ja);
+  if (ok === null || state.tab !== 'shadow' || state.shadow.id !== s.id) return;
+  await sleep(400);
+  if (state.tab === 'shadow' && state.shadow.id === s.id && !state.shadow.looping && !state.shadow.recording) {
+    if ((await recorder.play(r)) === false) toast('录音放不出来，再录一次试试。');
+  }
+}
+
+async function shadowListen() {
+  const sh = state.shadow;
+  const s = currentShadow();
+  if (!s || sh.listening) return;
+  stopLoop();
+  stopMedia();
+  sh.listening = true;
+  sh.heard = null;
+  render();
+  try {
+    const text = await speech.listen();
+    const value = text ? speech.similarity(text, s.ja) : null;
+    if (value != null) store.recordScore(s.id, value);
+    sh.heard = { id: s.id, text, value };
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    sh.listening = false;
+    if (state.tab === 'shadow') render();
+  }
+}
+
 async function shadowLoop() {
   const sh = state.shadow;
   if (sh.looping) {
@@ -321,6 +478,7 @@ async function shadowLoop() {
     render();
     return;
   }
+  stopMedia();
   const my = ++loopToken;
   sh.looping = true;
   render();
@@ -350,17 +508,37 @@ async function shadowLoop() {
 function moveShadowTo(id) {
   const wasLooping = state.shadow.looping;
   stopLoop();
+  stopMedia();
   state.shadow.id = id;
   state.shadow.peek = false;
+  state.shadow.heard = null;
   render();
   if (wasLooping) shadowLoop();
 }
 
 function moveShadow(d) {
-  const list = store.getSentences();
+  const list = shadowNav();
   const idx = list.findIndex((x) => x.id === state.shadow.id);
   const next = list[idx + d];
   if (next) moveShadowTo(next.id);
+}
+
+function setShadowLevelFilter(v) {
+  const sh = state.shadow;
+  sh.level = v;
+  const cur = sh.id && store.getSentence(sh.id);
+  if (!cur || !levelMatch(v)(cur)) {
+    const first = store.getSentences().find(levelMatch(v));
+    if (first) moveShadowTo(first.id);
+    else {
+      stopLoop();
+      stopMedia();
+      sh.id = null;
+      render();
+    }
+    return;
+  }
+  render();
 }
 
 // ----- library
@@ -370,6 +548,7 @@ function viewLibrary() {
   const { due } = store.plan();
   return `
   <input type="search" placeholder="搜日语、中文或编号" value="${esc(state.lib.q)}" data-input="lib-q">
+  ${levelChips(state.lib.level, 'lib-level')}
   <p class="muted">共 ${store.getSentences().length} 句 · 学过 ${store.learnedCount()} · 今天要复习 ${due.length}</p>
   <div id="lib-list"></div>`;
 }
@@ -378,7 +557,8 @@ function renderLibList() {
   const el = $('#lib-list');
   if (!el) return;
   const q = state.lib.q.trim().toLowerCase();
-  const list = store.getSentences().filter((s) => !q || [s.ja, s.zh, s.id, s.hint, s.section].some((x) => (x || '').toLowerCase().includes(q)));
+  const lv = levelMatch(state.lib.level);
+  const list = store.getSentences().filter((s) => lv(s) && (!q || [s.ja, s.zh, s.id, s.hint, s.section].some((x) => (x || '').toLowerCase().includes(q))));
   if (!list.length) {
     el.innerHTML = '<p class="muted center">没有找到</p>';
     return;
@@ -399,18 +579,21 @@ function renderLibList() {
 function libItem(s) {
   const [cls, label] = statusOf(s.id);
   const open = state.lib.open === s.id;
+  const reps = store.getReps(s.id);
+  const sc = store.getScore(s.id);
+  const stats = [reps ? `读了 ${reps} 遍` : '', sc ? `最高 ${sc.best} 分` : ''].filter(Boolean).join(' · ');
   return `
   <li class="item ${open ? 'open' : ''}" data-action="lib-toggle" data-id="${esc(s.id)}">
-    <div class="item-top"><span>${esc(labelId(s))}</span><span class="badge ${cls}">${esc(label)}</span></div>
+    <div class="item-top"><span>${esc(labelId(s))}</span><span class="badges">${levelBadge(store.getLevel(s.id))}<span class="badge ${cls}">${esc(label)}</span></span></div>
     <p class="ja" lang="ja">${esc(s.ja)}</p>
     <p class="zh" lang="zh-CN">${esc(s.zh)}</p>
+    ${stats ? `<p class="item-stats">${stats}</p>` : ''}
     ${open ? `
       ${s.hint ? `<p class="hint"><span>读音</span>${esc(s.hint)}</p>` : ''}
       ${s.swap ? `<p class="hint"><span>替换</span>${esc(s.swap)}</p>` : ''}
       <div class="row">
         <button class="btn small" data-action="speak-id" data-id="${esc(s.id)}">▶ 朗读</button>
         <button class="btn small" data-action="to-shadow" data-id="${esc(s.id)}">去跟读</button>
-        <span class="muted">已跟读 ${store.getReps(s.id)} 遍</span>
       </div>` : ''}
   </li>`;
 }
@@ -621,6 +804,7 @@ async function importBackup(file) {
 function switchTab(tab) {
   if (tab !== state.tab) {
     stopLoop();
+    stopMedia();
     state.msg = null;
   }
   state.tab = tab;
@@ -653,11 +837,14 @@ const actions = {
   'to-shadow': (el) => {
     state.shadow.id = el.dataset.id;
     state.shadow.peek = false;
+    state.shadow.heard = null;
+    if (!levelMatch(state.shadow.level)(store.getSentence(el.dataset.id) || {})) state.shadow.level = 'all';
     switchTab('shadow');
   },
   'sh-move': (el) => moveShadow(Number(el.dataset.d)),
   'sh-play': () => {
     const s = currentShadow();
+    recorder.stopPlayback();
     if (s) say(s.ja);
   },
   'sh-loop': shadowLoop,
@@ -676,6 +863,22 @@ const actions = {
   'sh-peek': () => {
     if (!state.shadow.hideJa) return;
     state.shadow.peek = !state.shadow.peek;
+    render();
+  },
+  'sh-level': (el) => setShadowLevelFilter(el.dataset.v),
+  'set-level': (el) => {
+    const s = currentShadow();
+    if (!s) return;
+    const v = Number(el.dataset.v);
+    store.setLevel(s.id, store.getLevel(s.id) === v ? 0 : v); // tapping the chosen one again clears it
+    render();
+  },
+  'sh-listen': shadowListen,
+  'sh-rec': toggleRecord,
+  'sh-mine': playMine,
+  'sh-compare': compareWithOriginal,
+  'lib-level': (el) => {
+    state.lib.level = el.dataset.v;
     render();
   },
   'lib-toggle': (el) => {
@@ -782,7 +985,8 @@ render();
 nativeApi().then((n) => {
   if (!n) return;
   n.onBackButton(() => {
-    if (state.tab === 'practice' && state.session) actions.quit();
+    if (state.shadow.recording) toggleRecord();
+    else if (state.tab === 'practice' && state.session) actions.quit();
     else if (state.tab !== 'practice') switchTab('practice');
     else n.exitApp();
   });

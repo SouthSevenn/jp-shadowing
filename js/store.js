@@ -1,10 +1,13 @@
 // Everything is kept in localStorage on the device: sentences, review
-// progress, shadowing counts, settings and the GitHub sync config.
+// progress, read-aloud counts, scores, self-rated levels, settings and the
+// GitHub sync config.
 
 const KEYS = {
   sentences: 'jps.sentences.v1',
   progress: 'jps.progress.v1',
   reps: 'jps.reps.v1',
+  scores: 'jps.scores.v1',
+  levels: 'jps.levels.v1',
   settings: 'jps.settings.v1',
   github: 'jps.github.v1',
 };
@@ -31,6 +34,8 @@ const save = (key, value) => {
 let sentences = load(KEYS.sentences, []);
 let progress = load(KEYS.progress, {});
 let reps = load(KEYS.reps, {});
+let scores = load(KEYS.scores, {});
+let levels = load(KEYS.levels, {});
 let settings = { ...DEFAULTS, ...load(KEYS.settings, {}) };
 let github = { ...GITHUB_DEFAULTS, ...load(KEYS.github, {}) };
 let index = new Map();
@@ -49,6 +54,8 @@ export const getSentences = () => sentences;
 export const getSentence = (id) => index.get(id);
 export const getProgress = (id) => progress[id];
 export const getReps = (id) => reps[id] || 0;
+export const getScore = (id) => scores[id]; // { best, last, n, at }
+export const getLevel = (id) => levels[id] || 0; // 0 not rated, 1 生疏, 2 能说, 3 熟练
 export const getSettings = () => settings;
 export const getGithub = () => github;
 
@@ -146,10 +153,23 @@ export function addRep(id, n = 1) {
   return reps[id];
 }
 
+export function recordScore(id, value) {
+  const old = scores[id] || { best: 0, n: 0 };
+  scores[id] = { best: Math.max(old.best, value), last: value, n: old.n + 1, at: new Date().toISOString() };
+  save(KEYS.scores, scores);
+  return scores[id];
+}
+
+export function setLevel(id, level) {
+  if (level) levels[id] = level;
+  else delete levels[id];
+  save(KEYS.levels, levels);
+}
+
 // Backups never include the GitHub token.
 export function exportAll() {
   const { token, ...gh } = github;
-  return { app: 'jp-shadowing', version: 1, exported: new Date().toISOString(), sentences, progress, reps, settings, github: gh };
+  return { app: 'jp-shadowing', version: 1, exported: new Date().toISOString(), sentences, progress, reps, scores, levels, settings, github: gh };
 }
 
 export function importAll(data) {
@@ -157,11 +177,15 @@ export function importAll(data) {
   sentences = data.sentences;
   progress = data.progress || {};
   reps = data.reps || {};
+  scores = data.scores || {};
+  levels = data.levels || {};
   settings = { ...DEFAULTS, ...(data.settings || {}) };
   github = { ...GITHUB_DEFAULTS, ...(data.github || {}), token: github.token };
   save(KEYS.sentences, sentences);
   save(KEYS.progress, progress);
   save(KEYS.reps, reps);
+  save(KEYS.scores, scores);
+  save(KEYS.levels, levels);
   save(KEYS.settings, settings);
   save(KEYS.github, github);
   reindex();
@@ -172,6 +196,8 @@ export function clearAll() {
   sentences = [];
   progress = {};
   reps = {};
+  scores = {};
+  levels = {};
   settings = { ...DEFAULTS };
   github = { ...GITHUB_DEFAULTS };
   reindex();
