@@ -41,15 +41,20 @@ export function gradeOf(avg) {
 
 export const GRADE_WORDS = { S: '张口就来', A: '很稳', B: '基本能说', C: '还要多练', D: '再跟读几遍' };
 
-// Up to `size` sentences from the batch: first the ones not tested on
-// `today`, then the lowest last scores, in a random order.
-export function pickRound(batch, { size, today, getTest, random = Math.random }) {
+// Up to `size` sentences from the batch, in a random order. First the ones
+// not tested yet today (a sentence set to 熟练 after its last test counts as
+// not tested), among those the ones set to 熟练 today, then the lowest last
+// scores. markedAt(id): when it was set to 熟练 today, or ''.
+export function pickRound(batch, { size, today, getTest, markedAt = () => '', random = Math.random }) {
+  const tested = (s, t) => !!t && t.day === today && !(markedAt(s.id) > t.at);
   const ranked = batch
-    .map((s) => ({ s, t: getTest(s.id), r: random() }))
+    .map((s) => {
+      const t = getTest(s.id);
+      return { s, t, done: tested(s, t) ? 1 : 0, pin: markedAt(s.id) ? 0 : 1, r: random() };
+    })
     .sort((a, b) => {
-      const ta = a.t?.day === today ? 1 : 0;
-      const tb = b.t?.day === today ? 1 : 0;
-      if (ta !== tb) return ta - tb;
+      if (a.done !== b.done) return a.done - b.done;
+      if (a.pin !== b.pin) return a.pin - b.pin;
       const la = a.t ? a.t.last : -1;
       const lb = b.t ? b.t.last : -1;
       if (la !== lb) return la - lb;

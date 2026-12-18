@@ -11,6 +11,7 @@ const KEYS = {
   levels: 'jps.levels.v1',
   added: 'jps.added.v1',
   tests: 'jps.tests.v1',
+  mastered: 'jps.mastered.v1',
   settings: 'jps.settings.v1',
   github: 'jps.github.v1',
 };
@@ -37,6 +38,7 @@ let scores = load(KEYS.scores, {});
 let levels = load(KEYS.levels, {});
 let added = load(KEYS.added, {}); // id → 'YYYY-MM-DD' the sentence first showed up on this device
 let tests = { byId: {}, rounds: [], ...load(KEYS.tests, {}) };
+let mastered = load(KEYS.mastered, {}); // id → { day, at }: when it was last set to 熟练
 let settings = { ...DEFAULTS, ...load(KEYS.settings, {}) };
 let github = { ...GITHUB_DEFAULTS, ...load(KEYS.github, {}) };
 let index = new Map();
@@ -65,6 +67,7 @@ export const getLevel = (id) => levels[id] || 0; // 0 not rated, 1 生疏, 2 能
 export const getAdded = (id) => added[id] || '';
 export const getTest = (id) => tests.byId[id]; // { best, last, n, at, day }
 export const getRounds = () => tests.rounds; // newest last
+export const getMastered = (id) => mastered[id]; // { day, at } while the level is 熟练
 export const getSettings = () => settings;
 export const getGithub = () => github;
 
@@ -156,12 +159,18 @@ export function setLevel(id, level) {
   if (level) levels[id] = level;
   else delete levels[id];
   save(KEYS.levels, levels);
+  if (level === 3) mastered[id] = { day: today(), at: new Date().toISOString() };
+  else delete mastered[id];
+  save(KEYS.mastered, mastered);
 }
+
+// Sentences set to 熟练 on that day (and still 熟练).
+export const masteredOn = (day) => sentences.filter((s) => mastered[s.id]?.day === day);
 
 // Backups never include the GitHub token.
 export function exportAll() {
   const { token, ...gh } = github;
-  return { app: 'jp-shadowing', version: 1, exported: new Date().toISOString(), sentences, progress, reps, scores, levels, added, tests, settings, github: gh };
+  return { app: 'jp-shadowing', version: 1, exported: new Date().toISOString(), sentences, progress, reps, scores, levels, added, tests, mastered, settings, github: gh };
 }
 
 export function importAll(data) {
@@ -173,6 +182,7 @@ export function importAll(data) {
   levels = data.levels || {};
   added = data.added || {};
   tests = { byId: {}, rounds: [], ...(data.tests || {}) };
+  mastered = data.mastered || {};
   settings = { ...DEFAULTS, ...(data.settings || {}) };
   github = { ...GITHUB_DEFAULTS, ...(data.github || {}), token: github.token };
   save(KEYS.sentences, sentences);
@@ -182,6 +192,7 @@ export function importAll(data) {
   save(KEYS.levels, levels);
   save(KEYS.added, added);
   save(KEYS.tests, tests);
+  save(KEYS.mastered, mastered);
   save(KEYS.settings, settings);
   save(KEYS.github, github);
   reindex();
@@ -197,6 +208,7 @@ export function clearAll() {
   levels = {};
   added = {};
   tests = { byId: {}, rounds: [] };
+  mastered = {};
   settings = { ...DEFAULTS };
   github = { ...GITHUB_DEFAULTS };
   reindex();

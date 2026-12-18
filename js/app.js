@@ -9,7 +9,7 @@ import { scoreSpeech } from './score.js';
 import { rubyHtml, hintNotes } from './furigana.js';
 import { PASS, RETRY_COST, REACT, SELF, sentenceScore, pickRound, roundSummary, GRADE_WORDS } from './quiz.js';
 
-const VERSION = '0.5.0';
+const VERSION = '0.6.0';
 const REPO = 'SouthSevenn/jp-shadowing';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -171,13 +171,45 @@ const currentQuiz = () => {
   return run && run.i < run.ids.length ? store.getSentence(run.ids[run.i]) : null;
 };
 
+// What a day's test asks. Today: the sentences set to 熟练 today first, then
+// the ones that arrived today. Earlier days: the ones that arrived that day.
+function quizPool(day) {
+  if (day !== store.today()) return store.sentencesAddedOn(day);
+  const mastered = store.masteredOn(day);
+  const ids = new Set(mastered.map((s) => s.id));
+  return [...mastered, ...store.sentencesAddedOn(day).filter((s) => !ids.has(s.id))];
+}
+
+// When the sentence was set to 熟练 today, or ''.
+const markedToday = (id) => {
+  const m = store.getMastered(id);
+  return m && m.day === store.today() ? m.at : '';
+};
+
+// Days with something to test, newest first: [{ day, n }].
+function quizDays() {
+  const t = store.today();
+  const days = store.addedDays().filter((d) => d.day !== t);
+  const n = quizPool(t).length;
+  return n ? [{ day: t, n }, ...days] : days;
+}
+
 // The batch the home page offers: the chosen day, else today, else the newest day.
 function quizDay() {
-  const days = store.addedDays();
-  const t = store.today();
+  const days = quizDays();
   if (state.quiz.day && days.some((d) => d.day === state.quiz.day)) return state.quiz.day;
-  if (days.some((d) => d.day === t)) return t;
-  return days[0]?.day || t;
+  return days[0]?.day || store.today();
+}
+
+// Today's 熟练 sentences against the round size: the 0–50 bar.
+function masteredBar() {
+  const size = store.getSettings().testSize;
+  const n = store.masteredOn(store.today()).length;
+  return `
+  <div class="mastered-bar ${n >= size ? 'full' : ''}">
+    <div class="mb-top"><span>今天标了「熟练」、加进测试的</span><b>${n} / ${size}</b></div>
+    <div class="progress"><i style="width:${Math.min(100, Math.round((n / size) * 100))}%"></i></div>
+  </div>`;
 }
 
 function viewTest() {
@@ -201,11 +233,12 @@ const RULES = `
 function viewTestHome() {
   const st = store.getSettings();
   const t = store.today();
-  const days = store.addedDays();
+  const days = quizDays();
   const day = quizDay();
-  const batch = store.sentencesAddedOn(day);
-  const size = Math.min(st.testSize, batch.length);
-  const testedToday = batch.filter((s) => store.getTest(s.id)?.day === t).length;
+  const pool = quizPool(day);
+  const fresh = store.sentencesAddedOn(day).length;
+  const size = Math.min(st.testSize, pool.length);
+  const testedToday = pool.filter((s) => store.getTest(s.id)?.day === t).length;
   const roundsToday = store.getRounds().filter((r) => r.on === t);
   const best = roundsToday.length ? Math.max(...roundsToday.map((r) => r.avg)) : null;
   const history = store.getRounds().slice(-5).reverse();
@@ -213,16 +246,21 @@ function viewTestHome() {
   const noneToday = !days.some((d) => d.day === t);
   return `
   <section class="card stats">
-    <div class="stat"><b>${batch.length}</b><span>${day === t ? '今天新加' : `${md(day)} 新加`}</span></div>
+    <div class="stat"><b>${fresh}</b><span>${day === t ? '今天新加' : `${md(day)} 新加`}</span></div>
     <div class="stat"><b>${testedToday}</b><span>今天测过</span></div>
     <div class="stat"><b>${best ?? '–'}</b><span>今天最好平均分</span></div>
   </section>
   ${days.length > 1 ? `<div class="chips" role="group" aria-label="选哪天加的句子">${days.slice(0, 7).map((d) => `
     <button class="chip ${d.day === day ? 'on' : ''}" data-action="quiz-day" data-v="${d.day}">${dayLabel(d.day)}<small>${d.n}</small></button>`).join('')}
   </div>` : ''}
-  ${noneToday && day === days[0]?.day ? `<p class="muted">今天还没有新句子，先测最近一批（${md(day)} 加的）。</p>` : ''}
+  ${noneToday && day === days[0]?.day ? `<p class="muted">今天还没有新句子，也还没有标「熟练」的，先测最近一批（${md(day)} 加的）。</p>` : ''}
+  ${day === t ? `
+  <section class="card plan">
+    ${masteredBar()}
+    <p class="muted">跟读时标成「熟练」的句子会自动加进今天的测试，排在最前面；不够 ${st.testSize} 句的，用今天新加的句子补上。</p>
+  </section>` : ''}
   <button class="btn primary big" data-action="quiz-start" ${size ? '' : 'disabled'}>${size ? `开始测试（${size} 句）` : '这天没有句子'}</button>
-  <p class="muted">测法：看中文 → 按 🎤 说出日语 → 自动打分、显示答案。一轮最多 ${st.testSize} 句，先出今天还没测过的、上次分低的。</p>
+  <p class="muted">测法：看中文 → 按 🎤 说出日语 → 自动打分、显示答案。一轮最多 ${st.testSize} 句，先出还没测过的（标了「熟练」的排最前），再出上次分低的。</p>
   ${RULES}
   ${history.length ? `
   <h3 class="sub">最近的成绩</h3>
@@ -234,7 +272,7 @@ function viewTestHome() {
 
 function quizStart(ids, { retry = false } = {}) {
   const day = quizDay();
-  const list = ids || pickRound(store.sentencesAddedOn(day), { size: store.getSettings().testSize, today: store.today(), getTest: store.getTest });
+  const list = ids || pickRound(quizPool(day), { size: store.getSettings().testSize, today: store.today(), getTest: store.getTest, markedAt: markedToday });
   if (!list.length) return;
   state.quiz.run = { day, ids: list, i: 0, results: [], retry, cur: newCur() };
   render();
@@ -515,6 +553,7 @@ function viewShadow() {
       <span class="tool-label">熟练度</span>
       <div class="seg">${[1, 2, 3].map((v) => `<button class="seg-btn lv${v} ${lv === v ? 'on' : ''}" data-action="set-level" data-v="${v}">${LEVELS[v]}</button>`).join('')}</div>
     </div>
+    ${masteredBar()}
     ${speech.srSupported ? `
     <div class="tool">
       <span class="tool-label">发音打分</span>
@@ -1181,8 +1220,15 @@ const actions = {
     const s = currentShadow();
     if (!s) return;
     const v = Number(el.dataset.v);
+    const was = markedToday(s.id);
     store.setLevel(s.id, store.getLevel(s.id) === v ? 0 : v); // tapping the chosen one again clears it
     render();
+    const size = store.getSettings().testSize;
+    const n = store.masteredOn(store.today()).length;
+    if (markedToday(s.id)) {
+      toast(n === size ? `今天的 ${size} 句测试都是熟练句了 🎉` : `加进今天的测试了（${n} / ${size}）`);
+      navigator.vibrate?.(15);
+    } else if (was) toast(`从今天的测试里拿掉了（${n} / ${size}）`);
   },
   'sh-listen': shadowListen,
   'sh-rec': toggleRecord,
