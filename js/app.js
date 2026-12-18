@@ -1,0 +1,724 @@
+import { parseSentences } from './parse.js';
+import * as store from './store.js';
+import * as speech from './speech.js';
+import { fetchGithubFile } from './github.js';
+import { DEMO_TEXT } from './demo.js';
+
+const VERSION = '0.1.0';
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const pad = (n) => String(n).padStart(2, '0');
+
+const state = {
+  tab: 'practice',
+  scope: 'all',
+  session: null, // { queue, total, done, wrong, revealed, heard, listening }
+  shadow: { id: null, looping: false, hideJa: false, peek: false },
+  lib: { q: '', open: null },
+  msg: null, // { kind: 'ok' | 'err' | 'info', text } on the import page
+};
+let loopToken = 0;
+
+// ---------- helpers
+
+function toast(text) {
+  const t = $('#toast');
+  t.textContent = text;
+  t.classList.add('show');
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => t.classList.remove('show'), 2400);
+}
+
+const labelId = (s) => (s.id.startsWith('h_') ? '' : s.id);
+
+function fmtTime(iso) {
+  const d = new Date(iso);
+  return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function sectionsInOrder() {
+  const seen = [];
+  for (const s of store.getSentences()) if (s.section && !seen.includes(s.section)) seen.push(s.section);
+  return seen;
+}
+
+const inScope = (s) => state.scope === 'all' || s.section === state.scope;
+
+async function say(text, slow = false) {
+  const st = store.getSettings();
+  const ok = await speech.speak(text, { rate: slow ? Math.max(0.5, st.rate * 0.7) : st.rate, voiceURI: st.voiceURI });
+  if (ok === false) toast('没有朗读出声音。去「导入·设置」看看日语语音，或者调大音量。');
+  return ok;
+}
+
+function statusOf(id) {
+  const p = store.getProgress(id);
+  if (!p) return ['new', '新'];
+  if (p.due <= store.today()) return ['due', '待复习'];
+  return ['learning', `下次 ${p.due.slice(5).replace('-', '/')}`];
+}
+
+// ---------- rendering
+
+function render() {
+  document.querySelectorAll('.tabbar button').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab));
+  const views = { practice: viewPractice, shadow: viewShadow, library: viewLibrary, settings: viewSettings };
+  $('#main').innerHTML = views[state.tab]();
+  if (state.tab === 'library') renderLibList();
+}
+
+function viewEmpty() {
+  return `
+  <div class="card empty">
+    <div class="big-ico">📭</div>
+    <h2>还没有句子</h2>
+    <p class="muted">去「导入·设置」从 GitHub 同步千句帐，或者粘贴句子。也可以先用示例句试一试。</p>
+    <div class="actions">
+      <button class="btn" data-action="load-demo">用示例句试试</button>
+      <button class="btn primary" data-action="goto" data-tab="settings">去导入</button>
+    </div>
+  </div>`;
+}
+
+// ----- practice
+
+function viewPractice() {
+  if (!store.getSentences().length) return viewEmpty();
+  const ses = state.session;
+  if (!ses) return viewPracticeHome();
+  if (!ses.queue.length) return viewPracticeDone();
+  return viewCard();
+}
+
+function viewPracticeHome() {
+  const secs = sectionsInOrder();
+  if (state.scope !== 'all' && !secs.includes(state.scope)) state.scope = 'all';
+  const { due, fresh, newLeft } = store.plan(inScope);
+  const newCount = Math.min(fresh.length, newLeft);
+  const total = due.length + newCount;
+  const st = store.getSettings();
+  const gh = store.getGithub();
+  return `
+  <section class="card stats">
+    <div class="stat"><b>${due.length}</b><span>今天要复习</span></div>
+    <div class="stat"><b>${newCount}</b><span>新句子</span></div>
+    <div class="stat"><b>${store.learnedCount()}</b><span>学过 / ${store.getSentences().length}</span></div>
+  </section>
+  ${secs.length > 1 ? `
+  <label class="field"><span>范围</span>
+    <select data-change="scope">
+      <option value="all">全部</option>
+      ${secs.map((s) => `<option value="${esc(s)}" ${s === state.scope ? 'selected' : ''}>${esc(s)}</option>`).join('')}
+    </select>
+  </label>` : ''}
+  <button class="btn primary big" data-action="start" ${total ? '' : 'disabled'}>${total ? `开始（${total} 句）` : '今天没有要练的了 🎉'}</button>
+  <p class="muted">练法：看中文 → 先说出日语 → 再看答案 → 自己判断会不会。每天学 ${st.newPerDay} 句新的，今天还剩 ${newLeft} 句名额。</p>
+  ${gh.token ? `<div class="row"><button class="btn small" data-action="gh-sync-quick">↻ 从 GitHub 同步</button>${gh.lastSync ? `<span class="muted">上次 ${fmtTime(gh.lastSync)}</span>` : ''}</div>` : ''}`;
+}
+
+function startSession() {
+  const { due, fresh, newLeft } = store.plan(inScope);
+  const newIds = fresh.slice(0, newLeft);
+  const queue = [...due, ...newIds];
+  state.session = { queue, newIds: new Set(newIds), total: queue.length, done: 0, wrong: 0, revealed: false, heard: null, listening: false };
+  render();
+}
+
+const currentCard = () => state.session && store.getSentence(state.session.queue[0]);
+
+function heardBlock(text, answer) {
+  if (!text) return '<div class="heard">没听清，再说一次试试？</div>';
+  let score = '';
+  if (answer) {
+    const p = speech.similarity(text, answer);
+    score = `<span class="score ${p >= 85 ? 'good' : p >= 60 ? 'mid' : 'low'}">相似度 ${p}%</span>`;
+  }
+  return `<div class="heard"><span class="tag">你说的</span><span lang="ja">${esc(text)}</span>${score}</div>`;
+}
+
+function viewCard() {
+  const ses = state.session;
+  const id = ses.queue[0];
+  const s = store.getSentence(id);
+  if (!s) {
+    ses.queue.shift();
+    return viewPractice();
+  }
+  const isNew = ses.newIds.has(id);
+  store.markSeen(id);
+  const pct = ses.total ? Math.round((ses.done / ses.total) * 100) : 0;
+
+  const answer = ses.revealed ? `
+    <div class="answer">
+      <p class="ja" lang="ja">${esc(s.ja)}</p>
+      ${s.hint ? `<p class="hint"><span>读音</span>${esc(s.hint)}</p>` : ''}
+      ${s.swap ? `<p class="hint"><span>替换</span>${esc(s.swap)}</p>` : ''}
+      <div class="row">
+        <button class="btn small" data-action="speak">▶ 朗读</button>
+        <button class="btn small" data-action="speak-slow">慢速</button>
+        <button class="btn small" data-action="to-shadow" data-id="${esc(id)}">跟读这句</button>
+      </div>
+    </div>` : '<p class="prompt">先张口说出日语，再看答案</p>';
+
+  const buttons = ses.revealed
+    ? '<button class="btn bad" data-action="grade" data-ok="0">不会</button><button class="btn ok" data-action="grade" data-ok="1">会了</button>'
+    : `${speech.srSupported ? `<button class="btn" data-action="listen" ${ses.listening ? 'disabled' : ''}>${ses.listening ? '正在听…' : '🎤 说一句'}</button>` : ''}
+       <button class="btn primary ${speech.srSupported ? '' : 'span2'}" data-action="reveal">显示答案</button>`;
+
+  return `
+  <div class="session-top"><span>${ses.done} / ${ses.total}</span><button class="btn small ghost" data-action="quit">结束</button></div>
+  <div class="progress"><i style="width:${pct}%"></i></div>
+  <article class="card flash">
+    <div class="meta">
+      <span class="badge ${isNew ? 'new' : 'due'}">${isNew ? '新句' : '复习'}</span>
+      <span>${esc(s.section || '')}</span><span>${esc(labelId(s))}</span>
+    </div>
+    <p class="zh" lang="zh-CN">${esc(s.zh || '（没有中文）')}</p>
+    ${ses.heard != null ? heardBlock(ses.heard, ses.revealed ? s.ja : null) : ''}
+    ${answer}
+  </article>
+  <div class="actions">${buttons}</div>
+  <p class="muted center kbd-hint">键盘：空格 显示答案 · 1 不会 · 2 会了</p>`;
+}
+
+function viewPracticeDone() {
+  const ses = state.session;
+  return `
+  <div class="card done">
+    <div class="big-ico">🎉</div>
+    <h2>这一轮练完了</h2>
+    <p class="muted">练了 ${ses.total} 句，中间点了 ${ses.wrong} 次「不会」。明天记得回来复习。</p>
+    <button class="btn primary big" data-action="quit">回到首页</button>
+  </div>`;
+}
+
+function reveal() {
+  const ses = state.session;
+  if (!ses || ses.revealed) return;
+  ses.revealed = true;
+  render();
+  if (store.getSettings().autoPlay) say(currentCard().ja);
+}
+
+function grade(ok) {
+  const ses = state.session;
+  if (!ses || !ses.revealed) return;
+  const id = ses.queue.shift();
+  store.grade(id, ok);
+  if (ok) ses.done++;
+  else {
+    ses.wrong++;
+    ses.queue.splice(Math.min(ses.queue.length, 4), 0, id); // comes back a few cards later
+  }
+  ses.revealed = false;
+  ses.heard = null;
+  speech.stop();
+  render();
+}
+
+async function listen() {
+  const ses = state.session;
+  ses.listening = true;
+  speech.stop();
+  render();
+  try {
+    ses.heard = await speech.listen();
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    ses.listening = false;
+    if (state.session === ses && state.tab === 'practice') render();
+  }
+}
+
+// ----- shadowing
+
+function currentShadow() {
+  const list = store.getSentences();
+  if (!list.length) return null;
+  let s = state.shadow.id && store.getSentence(state.shadow.id);
+  if (!s) {
+    s = list[0];
+    state.shadow.id = s.id;
+  }
+  return s;
+}
+
+function viewShadow() {
+  const s = currentShadow();
+  if (!s) return viewEmpty();
+  const st = store.getSettings();
+  const sh = state.shadow;
+  const list = store.getSentences();
+  const idx = list.findIndex((x) => x.id === s.id);
+  const hidden = sh.hideJa && !sh.peek;
+  return `
+  <div class="shadow-nav">
+    <button class="btn small" data-action="sh-move" data-d="-1" ${idx <= 0 ? 'disabled' : ''}>‹ 上一句</button>
+    <select data-change="sh-pick" aria-label="选句子">
+      ${list.map((x) => `<option value="${esc(x.id)}" ${x.id === s.id ? 'selected' : ''}>${esc(labelId(x))} ${esc(x.ja.slice(0, 20))}</option>`).join('')}
+    </select>
+    <button class="btn small" data-action="sh-move" data-d="1" ${idx >= list.length - 1 ? 'disabled' : ''}>下一句 ›</button>
+  </div>
+  <article class="card flash">
+    <div class="meta"><span>${esc(s.section || '')}</span><span>${esc(labelId(s))}</span></div>
+    <p class="zh" lang="zh-CN">${esc(s.zh)}</p>
+    <p class="ja ${hidden ? 'masked' : ''}" lang="ja" data-action="sh-peek">${esc(s.ja)}</p>
+    ${s.hint && !hidden ? `<p class="hint"><span>读音</span>${esc(s.hint)}</p>` : ''}
+    ${sh.hideJa ? `<p class="muted">${hidden ? '点模糊的日语可以偷看一眼' : '再点一下日语就藏起来'}</p>` : ''}
+  </article>
+  <div class="counter">${counterHtml(s.id)}</div>
+  <div class="actions">
+    <button class="btn" data-action="sh-play" ${sh.looping ? 'disabled' : ''}>▶ 播放一次</button>
+    <button class="btn ${sh.looping ? 'active' : 'primary'}" data-action="sh-loop">${sh.looping ? '■ 停止' : '🔁 循环跟读'}</button>
+    <button class="btn" data-action="sh-plus">+1 遍</button>
+    <button class="btn" data-action="sh-hide">${sh.hideJa ? '显示日语' : '隐藏日语'}</button>
+  </div>
+  <label class="field"><span>速度</span>
+    <div class="range-row"><input type="range" min="0.5" max="1.3" step="0.05" value="${st.rate}" data-setting="rate"><output data-out="rate">${st.rate.toFixed(2)}x</output></div>
+  </label>
+  ${voiceWarning()}
+  <p class="muted">循环跟读：播放一遍，停下来留时间给你跟着说，再播放下一遍，每轮自动 +1 遍。先看着日语跟读，熟了再点「隐藏日语」。</p>`;
+}
+
+function counterHtml(id) {
+  const target = store.getSettings().shadowTarget || 100;
+  const reps = store.getReps(id);
+  return `<div class="progress"><i style="width:${Math.min(100, Math.round((reps / target) * 100))}%"></i></div>
+    <div class="count"><b>${reps}</b> / ${target} 遍</div>`;
+}
+
+function updateShadowCounter() {
+  const el = $('.counter');
+  const s = currentShadow();
+  if (el && s) el.innerHTML = counterHtml(s.id);
+}
+
+function stopLoop() {
+  state.shadow.looping = false;
+  loopToken++;
+  speech.stop();
+}
+
+async function shadowLoop() {
+  const sh = state.shadow;
+  if (sh.looping) {
+    stopLoop();
+    render();
+    return;
+  }
+  const my = ++loopToken;
+  sh.looping = true;
+  render();
+  const alive = () => sh.looping && my === loopToken;
+  while (alive()) {
+    const s = currentShadow();
+    if (!s) break;
+    const t0 = performance.now();
+    const ok = await say(s.ja);
+    if (!alive() || ok === false) break; // say() already showed why
+    if (ok === null) {
+      await sleep(300); // interrupted from outside: try again without counting
+      continue;
+    }
+    const dur = performance.now() - t0;
+    await sleep(Math.max(1200, dur * store.getSettings().gapFactor));
+    if (!alive()) break;
+    store.addRep(s.id);
+    if (state.tab === 'shadow') updateShadowCounter();
+  }
+  if (my === loopToken) {
+    sh.looping = false;
+    if (state.tab === 'shadow') render();
+  }
+}
+
+function moveShadowTo(id) {
+  const wasLooping = state.shadow.looping;
+  stopLoop();
+  state.shadow.id = id;
+  state.shadow.peek = false;
+  render();
+  if (wasLooping) shadowLoop();
+}
+
+function moveShadow(d) {
+  const list = store.getSentences();
+  const idx = list.findIndex((x) => x.id === state.shadow.id);
+  const next = list[idx + d];
+  if (next) moveShadowTo(next.id);
+}
+
+// ----- library
+
+function viewLibrary() {
+  if (!store.getSentences().length) return viewEmpty();
+  const { due } = store.plan();
+  return `
+  <input type="search" placeholder="搜日语、中文或编号" value="${esc(state.lib.q)}" data-input="lib-q">
+  <p class="muted">共 ${store.getSentences().length} 句 · 学过 ${store.learnedCount()} · 今天要复习 ${due.length}</p>
+  <div id="lib-list"></div>`;
+}
+
+function renderLibList() {
+  const el = $('#lib-list');
+  if (!el) return;
+  const q = state.lib.q.trim().toLowerCase();
+  const list = store.getSentences().filter((s) => !q || [s.ja, s.zh, s.id, s.hint, s.section].some((x) => (x || '').toLowerCase().includes(q)));
+  if (!list.length) {
+    el.innerHTML = '<p class="muted center">没有找到</p>';
+    return;
+  }
+  const groups = new Map();
+  for (const s of list) {
+    const k = s.section || '未分类';
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(s);
+  }
+  el.innerHTML = [...groups].map(([sec, items]) => `
+    <div class="lib-group">
+      <h3><span>${esc(sec)}</span><small>${items.length}</small></h3>
+      <ul>${items.map(libItem).join('')}</ul>
+    </div>`).join('');
+}
+
+function libItem(s) {
+  const [cls, label] = statusOf(s.id);
+  const open = state.lib.open === s.id;
+  return `
+  <li class="item ${open ? 'open' : ''}" data-action="lib-toggle" data-id="${esc(s.id)}">
+    <div class="item-top"><span>${esc(labelId(s))}</span><span class="badge ${cls}">${esc(label)}</span></div>
+    <p class="ja" lang="ja">${esc(s.ja)}</p>
+    <p class="zh" lang="zh-CN">${esc(s.zh)}</p>
+    ${open ? `
+      ${s.hint ? `<p class="hint"><span>读音</span>${esc(s.hint)}</p>` : ''}
+      ${s.swap ? `<p class="hint"><span>替换</span>${esc(s.swap)}</p>` : ''}
+      <div class="row">
+        <button class="btn small" data-action="speak-id" data-id="${esc(s.id)}">▶ 朗读</button>
+        <button class="btn small" data-action="to-shadow" data-id="${esc(s.id)}">去跟读</button>
+        <span class="muted">已跟读 ${store.getReps(s.id)} 遍</span>
+      </div>` : ''}
+  </li>`;
+}
+
+// ----- import & settings
+
+function voiceWarning() {
+  if (!speech.ttsSupported) return '<div class="warn">这个浏览器不支持朗读，换 Chrome 试试。</div>';
+  if (!speech.japaneseVoices().length) {
+    return '<div class="warn">没找到日语语音。在手机设置里搜「文字转语音」，把首选引擎设成 Google，再在引擎设置里下载日语语音数据，然后重新打开这个页面。</div>';
+  }
+  return '';
+}
+
+function voiceField() {
+  const voices = speech.japaneseVoices();
+  if (!voices.length) return voiceWarning();
+  const uri = store.getSettings().voiceURI;
+  return `<select data-setting="voiceURI">
+    <option value="">自动选择</option>
+    ${voices.map((v) => `<option value="${esc(v.voiceURI)}" ${v.voiceURI === uri ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}
+  </select>`;
+}
+
+function viewSettings() {
+  const st = store.getSettings();
+  const gh = store.getGithub();
+  const msg = state.msg ? `<div class="msg ${state.msg.kind}">${esc(state.msg.text)}</div>` : '';
+  const attrs = 'autocapitalize="off" autocomplete="off" spellcheck="false"';
+  return `
+  <section class="card">
+    <h2>导入句子</h2>
+    <p class="muted">认两种格式：千句帐的表格（# | 中文 | 日本語 | 读音提示 | 可替换），或者一行一句「日语 ⇥ 中文」（中间用 Tab 隔开）。编号相同的句子会被更新，练习进度不会丢。</p>
+    ${msg}
+
+    <h3 class="sub">从 GitHub 私有仓库同步</h3>
+    <div class="grid2">
+      <label class="field"><span>用户名</span><input type="text" id="gh-owner" value="${esc(gh.owner)}" ${attrs}></label>
+      <label class="field"><span>仓库名</span><input type="text" id="gh-repo" value="${esc(gh.repo)}" ${attrs}></label>
+      <label class="field"><span>分支</span><input type="text" id="gh-branch" value="${esc(gh.branch)}" ${attrs}></label>
+      <label class="field"><span>文件路径</span><input type="text" id="gh-path" value="${esc(gh.path)}" ${attrs}></label>
+    </div>
+    <label class="field"><span>令牌（只存在这台设备上）</span><input type="password" id="gh-token" value="${esc(gh.token)}" placeholder="github_pat_…" ${attrs}></label>
+    <div class="row">
+      <button class="btn primary" data-action="gh-sync">保存并同步</button>
+      ${gh.lastSync ? `<span class="muted">上次同步：${fmtTime(gh.lastSync)}</span>` : ''}
+    </div>
+    <details>
+      <summary>怎么生成只读令牌？</summary>
+      <ol>
+        <li>打开 <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">GitHub 新建令牌页面</a>（Settings → Developer settings → Personal access tokens → Fine-grained tokens）。</li>
+        <li>Repository access 选「Only select repositories」，只选放千句帐的那个私有仓库。</li>
+        <li>Permissions 里把「Contents」设成「Read-only」，其他不用动。</li>
+        <li>生成以后复制令牌，粘贴到上面。过期了就再生成一个。</li>
+      </ol>
+    </details>
+
+    <h3 class="sub">粘贴文本</h3>
+    <textarea id="paste" placeholder="把千句帐的内容，或者「日语⇥中文」粘贴到这里"></textarea>
+    <div class="row"><button class="btn" data-action="paste-import">导入粘贴的内容</button></div>
+
+    <h3 class="sub">从文件导入</h3>
+    <input type="file" id="file-import" accept=".md,.txt,.tsv,.csv,text/plain,text/markdown">
+  </section>
+
+  <section class="card">
+    <h2>练习设置</h2>
+    <label class="field"><span>每天新句数</span><input type="number" min="1" max="500" inputmode="numeric" value="${st.newPerDay}" data-setting="newPerDay"></label>
+    <label class="field"><span>朗读速度</span>
+      <div class="range-row"><input type="range" min="0.5" max="1.3" step="0.05" value="${st.rate}" data-setting="rate"><output data-out="rate">${st.rate.toFixed(2)}x</output></div>
+    </label>
+    <label class="field"><span>跟读时停顿多久（原句时长的几倍）</span>
+      <div class="range-row"><input type="range" min="0.8" max="3" step="0.1" value="${st.gapFactor}" data-setting="gapFactor"><output data-out="gapFactor">${st.gapFactor.toFixed(1)} 倍</output></div>
+    </label>
+    <label class="field"><span>每句跟读目标遍数</span><input type="number" min="1" max="1000" inputmode="numeric" value="${st.shadowTarget}" data-setting="shadowTarget"></label>
+    <label class="check"><input type="checkbox" data-setting="autoPlay" ${st.autoPlay ? 'checked' : ''}>显示答案时自动朗读</label>
+    <div class="field"><span>日语声音</span><div id="voice-field">${voiceField()}</div></div>
+    <button class="btn small" data-action="test-voice">试听</button>
+  </section>
+
+  <section class="card">
+    <h2>数据</h2>
+    <p class="muted">句子和练习进度只存在这台设备上。换手机、清除浏览器数据之前，先导出备份。备份里不含令牌。</p>
+    <div class="row">
+      <button class="btn small" data-action="export">导出备份</button>
+      <label class="btn small">导入备份<input type="file" id="backup-import" accept=".json,application/json" hidden></label>
+      <button class="btn small bad" data-action="reset">清空全部数据</button>
+    </div>
+  </section>
+  <p class="muted center">千句跟读 v${VERSION}</p>`;
+}
+
+function doImport(text, src, label) {
+  const list = parseSentences(text);
+  if (!list.length) {
+    state.msg = { kind: 'err', text: '没有找到句子。格式要是千句帐的表格，或者「日语⇥中文」一行一句。' };
+    return false;
+  }
+  const r = store.importSentences(list, src);
+  state.msg = { kind: 'ok', text: `${label}：读到 ${r.total} 句，新增 ${r.added}，更新 ${r.updated}。` };
+  return true;
+}
+
+async function ghSync(fromForm) {
+  let cfg = store.getGithub();
+  if (fromForm) {
+    cfg = {
+      owner: $('#gh-owner').value.trim(),
+      repo: $('#gh-repo').value.trim(),
+      branch: $('#gh-branch').value.trim() || 'main',
+      path: $('#gh-path').value.trim() || '千句帐.md',
+      token: $('#gh-token').value.trim(),
+    };
+    store.setGithub(cfg);
+    cfg = store.getGithub();
+  }
+  if (!cfg.owner || !cfg.repo || !cfg.token) {
+    state.msg = { kind: 'err', text: '用户名、仓库名和令牌都要填。' };
+    render();
+    return;
+  }
+  state.msg = { kind: 'info', text: '同步中…' };
+  if (state.tab === 'settings') render();
+  else toast('同步中…');
+  try {
+    const list = parseSentences(await fetchGithubFile(cfg));
+    if (!list.length) throw new Error('文件里没有找到句子表格。');
+    const r = store.importSentences(list, 'github', { replaceSrc: true });
+    store.setGithub({ lastSync: new Date().toISOString() });
+    state.msg = { kind: 'ok', text: `同步完成：共 ${r.total} 句，新增 ${r.added}，更新 ${r.updated}，删除 ${r.removed}。` };
+  } catch (e) {
+    state.msg = { kind: 'err', text: e.message };
+  }
+  toast(state.msg.text);
+  render();
+}
+
+function exportBackup() {
+  const blob = new Blob([JSON.stringify(store.exportAll(), null, 1)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `千句跟读-备份-${store.today()}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+async function importBackup(file) {
+  try {
+    store.importAll(JSON.parse(await file.text()));
+    state.session = null;
+    state.msg = { kind: 'ok', text: '备份恢复好了。' };
+  } catch {
+    state.msg = { kind: 'err', text: '这个文件不是千句跟读的备份。' };
+  }
+  render();
+}
+
+// ---------- events
+
+function switchTab(tab) {
+  if (tab !== state.tab) {
+    stopLoop();
+    state.msg = null;
+  }
+  state.tab = tab;
+  render();
+  window.scrollTo(0, 0);
+}
+
+const actions = {
+  goto: (el) => switchTab(el.dataset.tab),
+  'load-demo': () => {
+    doImport(DEMO_TEXT, 'demo', '示例句');
+    render();
+    toast('示例句导入好了');
+  },
+  start: startSession,
+  quit: () => {
+    state.session = null;
+    speech.stop();
+    render();
+  },
+  reveal,
+  grade: (el) => grade(el.dataset.ok === '1'),
+  listen,
+  speak: () => say(currentCard().ja),
+  'speak-slow': () => say(currentCard().ja, true),
+  'speak-id': (el) => {
+    const s = store.getSentence(el.dataset.id);
+    if (s) say(s.ja);
+  },
+  'to-shadow': (el) => {
+    state.shadow.id = el.dataset.id;
+    state.shadow.peek = false;
+    switchTab('shadow');
+  },
+  'sh-move': (el) => moveShadow(Number(el.dataset.d)),
+  'sh-play': () => {
+    const s = currentShadow();
+    if (s) say(s.ja);
+  },
+  'sh-loop': shadowLoop,
+  'sh-plus': () => {
+    const s = currentShadow();
+    if (!s) return;
+    store.addRep(s.id);
+    updateShadowCounter();
+    navigator.vibrate?.(8);
+  },
+  'sh-hide': () => {
+    state.shadow.hideJa = !state.shadow.hideJa;
+    state.shadow.peek = false;
+    render();
+  },
+  'sh-peek': () => {
+    if (!state.shadow.hideJa) return;
+    state.shadow.peek = !state.shadow.peek;
+    render();
+  },
+  'lib-toggle': (el) => {
+    state.lib.open = state.lib.open === el.dataset.id ? null : el.dataset.id;
+    renderLibList();
+  },
+  'gh-sync': () => ghSync(true),
+  'gh-sync-quick': () => ghSync(false),
+  'paste-import': () => {
+    const text = $('#paste').value;
+    if (!text.trim()) return toast('先粘贴内容');
+    doImport(text, 'paste', '粘贴导入');
+    render();
+  },
+  'test-voice': () => say('こんにちは。今日もよろしくお願いします。'),
+  export: exportBackup,
+  reset: () => {
+    if (!confirm('清空所有句子、练习进度和设置？这个操作不能撤销。')) return;
+    store.clearAll();
+    state.session = null;
+    state.shadow.id = null;
+    render();
+    toast('已清空');
+  },
+};
+
+function bind() {
+  const main = $('#main');
+
+  main.addEventListener('click', (e) => {
+    const el = e.target.closest('[data-action]');
+    if (!el || !main.contains(el) || el.disabled) return;
+    actions[el.dataset.action]?.(el, e);
+  });
+
+  main.addEventListener('input', (e) => {
+    const t = e.target;
+    if (t.dataset.setting && t.type === 'range') {
+      const v = parseFloat(t.value);
+      store.setSetting(t.dataset.setting, v);
+      const out = $(`[data-out="${t.dataset.setting}"]`);
+      if (out) out.textContent = t.dataset.setting === 'rate' ? `${v.toFixed(2)}x` : `${v.toFixed(1)} 倍`;
+    }
+    if (t.dataset.input === 'lib-q') {
+      state.lib.q = t.value;
+      renderLibList();
+    }
+  });
+
+  main.addEventListener('change', (e) => {
+    const t = e.target;
+    if (t.dataset.setting && t.type !== 'range') {
+      let v = t.value;
+      if (t.type === 'checkbox') v = t.checked;
+      if (t.type === 'number') {
+        v = Math.min(Number(t.max) || 1000, Math.max(1, parseInt(t.value, 10) || 1));
+        t.value = v;
+      }
+      store.setSetting(t.dataset.setting, v);
+      toast('已保存');
+    }
+    if (t.dataset.change === 'scope') {
+      state.scope = t.value;
+      render();
+    }
+    if (t.dataset.change === 'sh-pick') moveShadowTo(t.value);
+    if (t.id === 'file-import' && t.files[0]) {
+      const file = t.files[0];
+      file.text().then((text) => {
+        doImport(text, 'file', `从「${file.name}」导入`);
+        render();
+      });
+    }
+    if (t.id === 'backup-import' && t.files[0]) importBackup(t.files[0]);
+  });
+
+  document.querySelector('.tabbar').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-tab]');
+    if (b) switchTab(b.dataset.tab);
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (state.tab !== 'practice' || !state.session?.queue.length) return;
+    if (e.target instanceof Element && e.target.matches('input, textarea, select')) return;
+    if (e.code === 'Space') {
+      e.preventDefault();
+      reveal();
+    } else if (e.key === '1') grade(false);
+    else if (e.key === '2') grade(true);
+  });
+
+  speech.onVoices(() => {
+    const vf = $('#voice-field');
+    if (vf) vf.innerHTML = voiceField();
+  });
+}
+
+bind();
+render();
+
+navigator.storage?.persist?.().catch(() => {});
+if ('serviceWorker' in navigator && !window.Capacitor && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  navigator.serviceWorker.register('./sw.js').catch(() => {});
+}
