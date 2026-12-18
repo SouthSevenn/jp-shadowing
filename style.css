@@ -76,6 +76,32 @@ h3.sub { font-size: 15px; margin: 22px 0 6px; }
 .hint span, .tag { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 6px; background: var(--accent-soft); color: var(--accent); margin-right: 6px; vertical-align: 1px; }
 .masked { filter: blur(8px); user-select: none; cursor: pointer; }
 
+/* furigana: smaller and lighter than the sentence */
+ruby { ruby-position: over; }
+rt { font-size: .5em; font-weight: 400; color: var(--muted); letter-spacing: 0; user-select: none; }
+.ja:has(ruby) { line-height: 2.15; }
+.item .ja:has(ruby) { line-height: 2; }
+
+/* score breakdown */
+.heard .deduct { list-style: none; padding: 0; margin: 8px 0 0; font-size: 14px; }
+.deduct li { display: flex; gap: 8px; align-items: baseline; padding: 3px 0; line-height: 1.55; }
+.deduct .cost { flex: none; min-width: 2.6em; text-align: right; color: var(--bad); font-variant-numeric: tabular-nums; }
+.deduct small { display: block; font-size: 12px; color: var(--muted); }
+.deduct-ok { margin: 6px 0 0; font-size: 14px; color: var(--ok); font-weight: 600; }
+.diff-orig { margin-top: 8px; line-height: 1.7; }
+.m-miss { color: var(--bad); text-decoration: underline wavy; text-underline-offset: 4px; }
+.m-part { color: var(--warn); text-decoration: underline; text-underline-offset: 4px; }
+.calc { margin-top: 6px; }
+.calc summary { font-size: 13px; margin: 6px 0 2px; }
+.calc p { font-size: 12px; color: var(--muted); margin: 4px 0; line-height: 1.6; }
+.heard.live { border: 1px dashed var(--accent); }
+
+/* 🎤 press-and-hold */
+.hold-btn { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.hold-btn.holding { background: var(--bad); border-color: var(--bad); color: #fff; font-weight: 600; box-shadow: 0 0 0 4px var(--bad-soft); }
+.tool-hint { grid-column: 1 / -1; margin: -4px 0 0; font-size: 12px; }
+.hold-hint { font-size: 12px; margin: -4px 0 10px; }
+
 .heard { margin-top: 14px; padding: 10px 12px; border-radius: 10px; background: var(--accent-soft); font-size: 15px; line-height: 1.6; }
 .score { display: inline-block; margin-left: 6px; font-size: 13px; font-weight: 600; }
 .score.good { color: var(--ok); }

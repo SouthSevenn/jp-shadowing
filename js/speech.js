@@ -103,26 +103,55 @@ export async function listen() {
   });
 }
 
-// Punctuation, spaces and 〇〇 are ignored, and katakana counts as hiragana.
-export function normalize(s) {
-  return String(s)
-    .replace(/〇〇/g, '')
-    .replace(/[\s、。，,.．!?！？「」『』（）()[\]…‥・〜~\-—―"'“”:：;；]/g, '')
-    .replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
+// Press and hold: keeps listening until finish() (the finger lifts). The
+// browser recognizer runs in continuous mode and is restarted if it stops on
+// its own. onText gets the text so far as it comes in.
+export async function holdStart(onText) {
+  if (isNative) return (await nativeApi()).holdStart(onText);
+  if (!Recognition) throw new Error('这个浏览器不支持语音识别。');
+  const segs = [];
+  let cur = '';
+  let holding = true;
+  let rec = null;
+  let fatal = null;
+  let ended = Promise.resolve();
+  const text = () => segs.concat(cur ? [cur] : []).join('');
+  const begin = () => {
+    const r = new Recognition();
+    r.lang = 'ja-JP';
+    r.continuous = true;
+    r.interimResults = true;
+    r.maxAlternatives = 1;
+    cur = '';
+    r.onresult = (e) => {
+      cur = Array.from(e.results).map((x) => x[0].transcript).join('');
+      onText?.(text());
+    };
+    r.onerror = (e) => { if (e.error !== 'no-speech' && e.error !== 'aborted') fatal = e.error; };
+    ended = new Promise((resolve) => {
+      r.onend = () => {
+        if (cur) segs.push(cur);
+        cur = '';
+        rec = null;
+        if (holding && !fatal) begin();
+        resolve();
+      };
+    });
+    rec = r;
+    r.start();
+  };
+  begin();
+  return {
+    async finish() {
+      holding = false;
+      if (rec) {
+        const done = ended;
+        try { rec.stop(); } catch { /* already stopped */ }
+        await Promise.race([done, wait(3000)]);
+      }
+      if (!text() && fatal) throw new Error(SR_ERRORS[fatal] || `语音识别出错：${fatal}`);
+      return text();
+    },
+  };
 }
 
-// 0–100: how much of the two strings lines up (longest common subsequence).
-export function similarity(a, b) {
-  const A = [...normalize(a)];
-  const B = [...normalize(b)];
-  if (!A.length || !B.length) return 0;
-  let prev = new Array(B.length + 1).fill(0);
-  for (let i = 1; i <= A.length; i++) {
-    const cur = new Array(B.length + 1).fill(0);
-    for (let j = 1; j <= B.length; j++) {
-      cur[j] = A[i - 1] === B[j - 1] ? prev[j - 1] + 1 : Math.max(prev[j], cur[j - 1]);
-    }
-    prev = cur;
-  }
-  return Math.round((2 * prev[B.length] / (A.length + B.length)) * 100);
-}

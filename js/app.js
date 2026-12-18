@@ -5,8 +5,10 @@ import { fetchGithubFile } from './github.js';
 import { DEMO_TEXT } from './demo.js';
 import { isNative, nativeApi } from './platform.js';
 import * as recorder from './recorder.js';
+import { scoreSpeech } from './score.js';
+import { rubyHtml, hintNotes } from './furigana.js';
 
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 const REPO = 'SouthSevenn/jp-shadowing';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -19,7 +21,8 @@ const state = {
   scope: 'all',
   session: null, // { queue, total, done, wrong, revealed, heard, listening }
   // level: which 熟练度 to step through ('all' or '0'–'3'); heard: last 🎤 result { id, text, value }
-  shadow: { id: null, looping: false, hideJa: false, peek: false, level: 'all', heard: null, listening: false, recording: false },
+  // holding: the 🎤 button is held down; finishing: it was let go and the text is coming; live: text so far
+  shadow: { id: null, looping: false, hideJa: false, peek: false, level: 'all', heard: null, listening: false, holding: false, finishing: false, live: '', recording: false },
   lib: { q: '', open: null, level: 'all' },
   msg: null, // { kind: 'ok' | 'err' | 'info', text } on the import page
 };
@@ -73,6 +76,58 @@ function levelChips(current, action) {
 }
 
 const scoreTag = (p) => `<span class="score ${p >= 85 ? 'good' : p >= 60 ? 'mid' : 'low'}">${p} 分</span>`;
+
+// The Japanese sentence, with furigana over the words the 读音提示 gives readings for.
+const jaHtml = (s) => (store.getSettings().furigana ? rubyHtml(s.ja, s.hint) : esc(s.ja));
+
+// The 读音提示 line. With furigana on, only what isn't already above the kanji.
+function hintHtml(s) {
+  if (!s.hint) return '';
+  if (!store.getSettings().furigana) return `<p class="hint"><span>读音</span>${esc(s.hint)}</p>`;
+  const notes = hintNotes(s.ja, s.hint);
+  return notes ? `<p class="hint"><span>备注</span>${esc(notes)}</p>` : '';
+}
+
+function deductItem(it) {
+  const q = (t) => `「<span lang="ja">${esc(t)}</span>」`;
+  const what = it.type === 'miss' ? `漏了${q(it.want)}` : it.type === 'extra' ? `多了${q(it.got)}` : `${q(it.want)}识别成了${q(it.got)}`;
+  const note = it.spelling ? '<small>可能只是写法不同（汉字 / 假名 / 数字），不一定是说错了</small>' : '';
+  return `<li><b class="cost">−${it.cost || '<1'}</b><span>${what}${note}</span></li>`;
+}
+
+// What recognition heard and its score; with the sentence `s` (null while the
+// answer is still hidden), also where the points went.
+function heardHtml(text, s) {
+  if (!text) return '<div class="heard">没听清，再说一次试试？</div>';
+  if (!s) return `<div class="heard"><span class="tag">你说的</span><span lang="ja">${esc(text)}</span></div>`;
+  const r = scoreSpeech(text, s);
+  const shown = r.items.slice(0, 8);
+  return `
+    <div class="heard">
+      <div><span class="tag">识别到</span><span lang="ja">${esc(text)}</span>${scoreTag(r.value)}</div>
+      ${r.items.length ? `
+        <div class="diff-orig"><span class="tag">原句</span><span lang="ja">${rubyHtml(s.ja, '', { marks: r.marks })}</span></div>
+        <ul class="deduct">${shown.map(deductItem).join('')}${r.items.length > shown.length ? `<li class="muted">还有 ${r.items.length - shown.length} 处</li>` : ''}</ul>`
+        : '<p class="deduct-ok">全部对上了 💯</p>'}
+      <details class="calc"><summary>分数怎么算</summary>
+        <p>对上的字数 ${r.lcs} × 2 ÷（原句 ${r.la} 字 + 识别到 ${r.lb} 字）× 100 = ${r.value} 分。原句里标红的是没对上的部分。</p>
+        <p>每一项前面的分数：只把这一处改对，能多得几分。</p>
+        <p>不算分的：标点、空格、〇〇。片假名和平假名、3 和「三」算一样；读音提示里有读音的词，识别成汉字或假名都算对。</p>
+      </details>
+    </div>`;
+}
+
+// While the 🎤 button is held: the text recognized so far.
+const liveHtml = (t) => `<div class="heard live"><span class="tag">${t.holding ? '正在听' : '识别中'}</span><span id="live-text" lang="ja">${esc(t.live || '…')}</span></div>`;
+
+function micLabel(t, idle) {
+  if (t.holding) return '🎤 松手结束';
+  if (t.finishing) return '识别中…';
+  if (t.listening) return '正在听…';
+  return idle;
+}
+
+const HOLD_HINT = '短按：说完自动停 · 长按：按住一直听，松手结束';
 
 function statusOf(id) {
   const p = store.getProgress(id);
@@ -159,11 +214,6 @@ function startSession() {
 
 const currentCard = () => state.session && store.getSentence(state.session.queue[0]);
 
-function heardBlock(text, answer) {
-  if (!text) return '<div class="heard">没听清，再说一次试试？</div>';
-  const score = answer ? scoreTag(speech.similarity(text, answer)) : '';
-  return `<div class="heard"><span class="tag">你说的</span><span lang="ja">${esc(text)}</span>${score}</div>`;
-}
 
 function viewCard() {
   const ses = state.session;
@@ -179,8 +229,8 @@ function viewCard() {
 
   const answer = ses.revealed ? `
     <div class="answer">
-      <p class="ja" lang="ja">${esc(s.ja)}</p>
-      ${s.hint ? `<p class="hint"><span>读音</span>${esc(s.hint)}</p>` : ''}
+      <p class="ja" lang="ja">${jaHtml(s)}</p>
+      ${hintHtml(s)}
       ${s.swap ? `<p class="hint"><span>替换</span>${esc(s.swap)}</p>` : ''}
       <div class="row">
         <button class="btn small" data-action="speak">▶ 朗读</button>
@@ -191,7 +241,7 @@ function viewCard() {
 
   const buttons = ses.revealed
     ? '<button class="btn bad" data-action="grade" data-ok="0">不会</button><button class="btn ok" data-action="grade" data-ok="1">会了</button>'
-    : `${speech.srSupported ? `<button class="btn" data-action="listen" ${ses.listening ? 'disabled' : ''}>${ses.listening ? '正在听…' : '🎤 说一句'}</button>` : ''}
+    : `${speech.srSupported ? `<button class="btn hold-btn ${ses.holding ? 'holding' : ''}" data-action="listen" data-hold="pr" ${ses.listening && !ses.holding ? 'disabled' : ''}>${micLabel(ses, '🎤 说一句')}</button>` : ''}
        <button class="btn primary ${speech.srSupported ? '' : 'span2'}" data-action="reveal">显示答案</button>`;
 
   return `
@@ -203,10 +253,11 @@ function viewCard() {
       <span>${esc(s.section || '')}</span><span>${esc(labelId(s))}</span>${levelBadge(store.getLevel(id))}
     </div>
     <p class="zh" lang="zh-CN">${esc(s.zh || '（没有中文）')}</p>
-    ${ses.heard != null ? heardBlock(ses.heard, ses.revealed ? s.ja : null) : ''}
+    ${ses.holding || ses.finishing ? liveHtml(ses) : ses.heard != null ? heardHtml(ses.heard, ses.revealed ? s : null) : ''}
     ${answer}
   </article>
   <div class="actions">${buttons}</div>
+  ${speech.srSupported && !ses.revealed ? `<p class="muted center hold-hint">🎤 ${HOLD_HINT}</p>` : ''}
   <p class="muted center kbd-hint">键盘：空格 显示答案 · 1 不会 · 2 会了</p>`;
 }
 
@@ -248,19 +299,25 @@ function grade(ok) {
 async function listen() {
   const ses = state.session;
   const s = currentCard();
+  if (!ses || !s || ses.listening) return;
   ses.listening = true;
+  ses.heard = null;
   speech.stop();
   render();
+  let text = null;
   try {
-    const text = await speech.listen();
-    if (text && s) store.recordScore(s.id, speech.similarity(text, s.ja));
-    if (ses.queue[0] === s?.id) ses.heard = text;
+    text = await speech.listen();
   } catch (e) {
     toast(e.message);
-  } finally {
-    ses.listening = false;
-    if (state.session === ses && state.tab === 'practice') render();
   }
+  finishPracticeListen(ses, s, text);
+}
+
+function finishPracticeListen(ses, s, text) {
+  if (text) store.recordScore(s.id, scoreSpeech(text, s).value);
+  Object.assign(ses, { listening: false, holding: false, finishing: false, live: '' });
+  if (text != null && ses.queue[0] === s.id) ses.heard = text;
+  if (state.session === ses && state.tab === 'practice') render();
 }
 
 // ----- shadowing
@@ -314,12 +371,10 @@ function viewShadow() {
   <article class="card flash">
     <div class="meta"><span>${esc(s.section || '')}</span><span>${esc(labelId(s))}</span>${levelBadge(lv)}</div>
     <p class="zh" lang="zh-CN">${esc(s.zh)}</p>
-    <p class="ja ${hidden ? 'masked' : ''}" lang="ja" data-action="sh-peek">${esc(s.ja)}</p>
-    ${s.hint && !hidden ? `<p class="hint"><span>读音</span>${esc(s.hint)}</p>` : ''}
+    <p class="ja ${hidden ? 'masked' : ''}" lang="ja" data-action="sh-peek">${jaHtml(s)}</p>
+    ${hidden ? '' : hintHtml(s)}
     ${sh.hideJa ? `<p class="muted">${hidden ? '点模糊的日语可以偷看一眼' : '再点一下日语就藏起来'}</p>` : ''}
-    ${heard ? (heard.text
-      ? `<div class="heard"><span class="tag">识别到</span><span lang="ja">${esc(heard.text)}</span>${scoreTag(heard.value)}</div>`
-      : '<div class="heard">没听清，再读一次试试？</div>') : ''}
+    ${sh.holding || sh.finishing ? liveHtml(sh) : heard ? heardHtml(heard.text, s) : ''}
   </article>
 
   <div class="counter">${counterHtml(s.id)}</div>
@@ -339,9 +394,10 @@ function viewShadow() {
     <div class="tool">
       <span class="tool-label">发音打分</span>
       <div class="tool-body">
-        <button class="btn small" data-action="sh-listen" ${busy ? 'disabled' : ''}>${sh.listening ? '正在听…' : '🎤 读一遍打分'}</button>
+        <button class="btn small hold-btn ${sh.holding ? 'holding' : ''}" data-action="sh-listen" data-hold="sh" ${busy && !sh.holding ? 'disabled' : ''}>${micLabel(sh, '🎤 读一遍打分')}</button>
         <span class="muted">${sc ? `最高 ${sc.best} 分 · 上次 ${sc.last} 分` : '还没打过分'}</span>
       </div>
+      <p class="muted tool-hint">${HOLD_HINT}</p>
     </div>` : ''}
     ${recorder.recSupported ? `
     <div class="tool">
@@ -458,17 +514,77 @@ async function shadowListen() {
   sh.listening = true;
   sh.heard = null;
   render();
+  let text = null;
   try {
-    const text = await speech.listen();
-    const value = text ? speech.similarity(text, s.ja) : null;
-    if (value != null) store.recordScore(s.id, value);
-    sh.heard = { id: s.id, text, value };
+    text = await speech.listen();
   } catch (e) {
     toast(e.message);
-  } finally {
-    sh.listening = false;
-    if (state.tab === 'shadow') render();
   }
+  finishShadowListen(s, text);
+}
+
+function finishShadowListen(s, text) {
+  const sh = state.shadow;
+  if (text) store.recordScore(s.id, scoreSpeech(text, s).value);
+  Object.assign(sh, { listening: false, holding: false, finishing: false, live: '' });
+  if (text != null && sh.id === s.id) sh.heard = { id: s.id, text };
+  if (state.tab === 'shadow') render();
+}
+
+// ----- press and hold the 🎤 button: listen until the finger lifts
+
+let hold = null; // { kind: 'sh' | 'pr', s, target, ctrl, error }
+
+function holdBegin(kind) {
+  if (hold) return;
+  const target = kind === 'sh' ? state.shadow : state.session;
+  const s = kind === 'sh' ? currentShadow() : currentCard();
+  if (!target || !s || target.listening) return;
+  if (kind === 'sh') {
+    stopLoop();
+    stopMedia();
+  } else speech.stop();
+  Object.assign(target, { listening: true, holding: true, finishing: false, live: '', heard: null });
+  navigator.vibrate?.(12);
+  render();
+  const h = { kind, s, target };
+  h.ctrl = speech.holdStart((t) => {
+    target.live = t;
+    const el = $('#live-text');
+    if (el && hold === h) el.textContent = t;
+  }).catch((e) => {
+    h.error = e;
+    return null;
+  });
+  hold = h;
+}
+
+async function holdEnd() {
+  const h = hold;
+  if (!h) return;
+  hold = null;
+  Object.assign(h.target, { holding: false, finishing: true });
+  render();
+  let text = null;
+  const ctrl = await h.ctrl;
+  if (ctrl) {
+    try {
+      text = await ctrl.finish();
+    } catch (e) {
+      toast(e.message);
+    }
+  } else if (h.error) toast(h.error.message);
+  if (h.kind === 'sh') finishShadowListen(h.s, text);
+  else finishPracticeListen(h.target, h.s, text);
+}
+
+// Leaving the page while holding: stop listening and drop the result.
+function cancelHold() {
+  const h = hold;
+  if (!h) return;
+  hold = null;
+  Object.assign(h.target, { listening: false, holding: false, finishing: false, live: '' });
+  h.ctrl.then((c) => c?.finish()).catch(() => {});
 }
 
 async function shadowLoop() {
@@ -507,6 +623,7 @@ async function shadowLoop() {
 
 function moveShadowTo(id) {
   const wasLooping = state.shadow.looping;
+  cancelHold();
   stopLoop();
   stopMedia();
   state.shadow.id = id;
@@ -585,11 +702,11 @@ function libItem(s) {
   return `
   <li class="item ${open ? 'open' : ''}" data-action="lib-toggle" data-id="${esc(s.id)}">
     <div class="item-top"><span>${esc(labelId(s))}</span><span class="badges">${levelBadge(store.getLevel(s.id))}<span class="badge ${cls}">${esc(label)}</span></span></div>
-    <p class="ja" lang="ja">${esc(s.ja)}</p>
+    <p class="ja" lang="ja">${jaHtml(s)}</p>
     <p class="zh" lang="zh-CN">${esc(s.zh)}</p>
     ${stats ? `<p class="item-stats">${stats}</p>` : ''}
     ${open ? `
-      ${s.hint ? `<p class="hint"><span>读音</span>${esc(s.hint)}</p>` : ''}
+      ${hintHtml(s)}
       ${s.swap ? `<p class="hint"><span>替换</span>${esc(s.swap)}</p>` : ''}
       <div class="row">
         <button class="btn small" data-action="speak-id" data-id="${esc(s.id)}">▶ 朗读</button>
@@ -678,6 +795,7 @@ function viewSettings() {
     </label>
     <label class="field"><span>每句跟读目标遍数</span><input type="number" min="1" max="1000" inputmode="numeric" value="${st.shadowTarget}" data-setting="shadowTarget"></label>
     <label class="check"><input type="checkbox" data-setting="autoPlay" ${st.autoPlay ? 'checked' : ''}>显示答案时自动朗读</label>
+    <label class="check"><input type="checkbox" data-setting="furigana" ${st.furigana ? 'checked' : ''}>在汉字和英文上面标读音（来自「读音提示」）</label>
     <div class="field"><span>日语声音</span><div id="voice-field">${voiceField()}</div></div>
     <button class="btn small" data-action="test-voice">试听</button>
   </section>
@@ -803,6 +921,7 @@ async function importBackup(file) {
 
 function switchTab(tab) {
   if (tab !== state.tab) {
+    cancelHold();
     stopLoop();
     stopMedia();
     state.msg = null;
@@ -821,6 +940,7 @@ const actions = {
   },
   start: startSession,
   quit: () => {
+    cancelHold();
     state.session = null;
     speech.stop();
     render();
@@ -910,9 +1030,43 @@ const actions = {
 function bind() {
   const main = $('#main');
 
+  // 🎤 buttons: a tap listens until the speaker stops; pressing and holding
+  // listens until the finger lifts.
+  const HOLD_MS = 350;
+  let press = null;
+  let suppressClickUntil = 0;
+  main.addEventListener('pointerdown', (e) => {
+    const el = e.target.closest('[data-hold]');
+    if (!el || el.disabled || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    clearTimeout(press?.timer);
+    const p = { held: false };
+    p.timer = setTimeout(() => {
+      if (press !== p) return;
+      p.held = true;
+      holdBegin(el.dataset.hold);
+    }, HOLD_MS);
+    press = p;
+  });
+  const endPress = () => {
+    const p = press;
+    if (!p) return;
+    press = null;
+    clearTimeout(p.timer);
+    if (p.held) {
+      suppressClickUntil = performance.now() + 600; // the click that follows the long press
+      holdEnd();
+    }
+  };
+  window.addEventListener('pointerup', endPress);
+  window.addEventListener('pointercancel', endPress);
+  main.addEventListener('contextmenu', (e) => {
+    if (e.target.closest('[data-hold]')) e.preventDefault();
+  });
+
   main.addEventListener('click', (e) => {
     const el = e.target.closest('[data-action]');
     if (!el || !main.contains(el) || el.disabled) return;
+    if (el.dataset.hold && (hold || performance.now() < suppressClickUntil)) return;
     actions[el.dataset.action]?.(el, e);
   });
 

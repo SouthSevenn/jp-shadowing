@@ -12,7 +12,7 @@ const KEYS = {
   github: 'jps.github.v1',
 };
 
-const DEFAULTS = { newPerDay: 50, rate: 0.9, voiceURI: '', autoPlay: true, gapFactor: 1.3, shadowTarget: 100 };
+const DEFAULTS = { newPerDay: 50, rate: 0.9, voiceURI: '', autoPlay: true, gapFactor: 1.3, shadowTarget: 100, furigana: true };
 const GITHUB_DEFAULTS = { owner: '', repo: '', branch: 'main', path: '千句帐.md', token: '', lastSync: '' };
 
 // Days until the next review after each correct answer:

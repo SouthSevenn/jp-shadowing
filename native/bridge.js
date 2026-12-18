@@ -44,22 +44,90 @@ export async function japaneseSupported() {
 
 export const openInstall = () => TextToSpeech.openInstall();
 
-export async function listen() {
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function ensureMic() {
   const { available } = await SpeechRecognition.available();
   if (!available) throw new Error('这台手机没有可用的语音识别服务。');
   let perm = await SpeechRecognition.checkPermissions();
   if (perm.speechRecognition !== 'granted') perm = await SpeechRecognition.requestPermissions();
   if (perm.speechRecognition !== 'granted') throw new Error('没有麦克风权限。在系统设置 → 应用 → 千句跟读 → 权限里允许麦克风。');
+}
+
+function speechError(e) {
+  const msg = String(e?.message || e);
+  if (/network/i.test(msg)) return new Error('语音识别要联网。');
+  if (/busy/i.test(msg)) return new Error('语音识别正忙，稍等一下再试。');
+  return new Error(`语音识别出错：${msg}`);
+}
+
+// Tap: listens until the recognizer decides the speaker has finished.
+export async function listen() {
+  await ensureMic();
   try {
     const res = await SpeechRecognition.start({ language: 'ja-JP', maxResults: 1, partialResults: false, popup: false });
     return res.matches?.[0] || '';
   } catch (e) {
-    const msg = String(e?.message || e);
-    if (/no match|no speech input|didn't understand/i.test(msg)) return ''; // shown as "没听清"
-    if (/network/i.test(msg)) throw new Error('语音识别要联网。');
-    if (/busy/i.test(msg)) throw new Error('语音识别正忙，稍等一下再试。');
-    throw new Error(`语音识别出错：${msg}`);
+    if (/no match|no speech input|didn't understand/i.test(String(e?.message || e))) return ''; // shown as "没听清"
+    throw speechError(e);
   }
+}
+
+// Press and hold: keeps listening until finish() (the finger lifts).
+// partialResults also turns on the recognizer's dictation mode, which rides
+// over pauses; if it still ends on its own, a new session starts and the
+// pieces are joined. onText gets the text so far as it comes in.
+export async function holdStart(onText) {
+  await ensureMic();
+  const segs = [];
+  let cur = '';
+  let events = 0;
+  let holding = true;
+  const text = () => segs.concat(cur ? [cur] : []).join('');
+  const sub = await SpeechRecognition.addListener('partialResults', (d) => {
+    events++;
+    const t = d?.matches?.[0];
+    if (t) {
+      cur = t;
+      onText?.(text());
+    }
+  });
+  const listening = async () => {
+    try { return (await SpeechRecognition.isListening()).listening; } catch { return false; }
+  };
+  const begin = () => SpeechRecognition.start({ language: 'ja-JP', maxResults: 1, partialResults: true, popup: false });
+  try {
+    await begin();
+  } catch (e) {
+    sub.remove();
+    throw speechError(e);
+  }
+  const watcher = (async () => {
+    while (holding) {
+      await sleep(400);
+      if (!holding || (await listening())) continue;
+      await sleep(600); // the session's final result comes just after it ends
+      if (cur) segs.push(cur);
+      cur = '';
+      if (holding) {
+        try { await begin(); } catch { holding = false; }
+      }
+    }
+  })();
+  return {
+    async finish() {
+      holding = false;
+      await watcher;
+      if (await listening()) {
+        const seen = events;
+        try { await SpeechRecognition.stop(); } catch { /* already stopped */ }
+        for (let i = 0; i < 20 && events === seen; i++) await sleep(100); // up to 2 s for the final result
+        await sleep(150);
+      }
+      sub.remove();
+      return text();
+    },
+  };
 }
 
 // Writes the backup to the app cache and opens the share sheet, from which
