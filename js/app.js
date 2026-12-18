@@ -6,11 +6,11 @@ import { DEMO_TEXT } from './demo.js';
 import { isNative, nativeApi } from './platform.js';
 import * as recorder from './recorder.js';
 import { scoreSpeech } from './score.js';
-import { rubyHtml, hintNotes } from './furigana.js';
-import { wordUnits, wordsHtml } from './words.js';
+import { rubyHtml, hintNotes, pruneHint } from './furigana.js';
+import { wordUnits, wordsHtml, pruneGloss } from './words.js';
 import { PASS, RETRY_COST, REACT, SELF, sentenceScore, pickRound, roundSummary, GRADE_WORDS } from './quiz.js';
 
-const VERSION = '0.7.0';
+const VERSION = '0.8.0';
 const REPO = 'SouthSevenn/jp-shadowing';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -25,8 +25,9 @@ const state = {
   quiz: { day: null, run: null },
   // level: which 熟练度 to step through ('all' or '0'–'3'); heard: last 🎤 result { id, text, value }
   // holding: the 🎤 button is held down; finishing: it was let go and the text is coming; live: text so far
-  shadow: { id: null, looping: false, hideJa: false, peek: false, level: 'all', heard: null, listening: false, holding: false, finishing: false, live: '', recording: false, word: null },
+  shadow: { id: null, looping: false, hideJa: false, peek: false, level: 'all', heard: null, listening: false, holding: false, finishing: false, live: '', recording: false, word: null, editing: null },
   // word: the word tapped in the 跟读 sentence { id, i, looping, n, listening, heard }
+  // editing: the sentence being changed { id, ja, zh, hint, gloss } (what is typed so far)
   lib: { q: '', open: null, level: 'all' },
   msg: null, // { kind: 'ok' | 'err' | 'info', text } on the import page
 };
@@ -514,6 +515,7 @@ function viewShadow() {
     return `${chips}
     <div class="card empty"><p class="muted">「${LEVELS[Number(sh.level)] || ''}」这一档还没有句子。跟读时在下面的「熟练度」给句子分档，这里就能只练某一档。</p></div>`;
   }
+  if (sh.editing && sh.editing.id === s.id) return editorHtml(s);
   const st = store.getSettings();
   const list = shadowNav();
   const idx = list.findIndex((x) => x.id === s.id);
@@ -536,7 +538,7 @@ function viewShadow() {
     <button class="btn small" data-action="sh-move" data-d="1" ${idx >= list.length - 1 ? 'disabled' : ''}>下一句 ›</button>
   </div>
   <article class="card flash">
-    <div class="meta"><span>${esc(s.section || '')}</span><span>${esc(labelId(s))}</span>${levelBadge(lv)}</div>
+    <div class="meta"><span>${esc(s.section || '')}</span><span>${esc(labelId(s))}</span>${levelBadge(lv)}${s.edited ? '<span class="badge due">改过</span>' : ''}<button class="btn small ghost meta-edit" data-action="sh-edit">✎ 修改</button></div>
     <p class="zh" lang="zh-CN">${esc(s.zh)}</p>
     <p class="ja ${hidden ? 'masked' : 'words'}" lang="ja" data-action="sh-peek">${hidden ? jaHtml(s) : wordsHtml(s.ja, s.hint, units, { ruby: st.furigana, active: w ? w.i : -1 })}</p>
     ${hidden ? '' : hintHtml(s)}
@@ -587,6 +589,103 @@ function viewShadow() {
   <p class="muted">换句：点「上一句 / 下一句」，或者在屏幕中间左右滑：向左滑下一句，向右滑上一句。</p>
   <p class="muted">循环跟读：播放一遍，停下来留时间给你跟着说，再播放下一遍，每轮自动 +1 遍。先看着日语跟读，熟了再点「隐藏日语」。</p>
   ${w ? wordSheet(units[w.i], w) : ''}`;
+}
+
+// ----- change a sentence on this device (the 千句帐 file stays as it is)
+
+function editorHtml(s) {
+  const d = state.shadow.editing;
+  const orig = store.getOriginal(s.id) || s;
+  return `
+  <article class="card editor">
+    <div class="meta"><span>${esc(s.section || '')}</span><span>${esc(labelId(s))}</span><span class="badge new">修改中</span></div>
+    <label class="field"><span>日语</span><textarea data-draft="ja" lang="ja" rows="3">${esc(d.ja)}</textarea></label>
+    <label class="field"><span>中文</span><textarea data-draft="zh" lang="zh-CN" rows="2">${esc(d.zh)}</textarea></label>
+    <details>
+      <summary>读音提示、词义（新写的汉字词可以在这里补上）</summary>
+      <label class="field"><span>读音提示：写成「語（よみ）」，用「、」隔开</span><textarea data-draft="hint" lang="ja" rows="3">${esc(d.hint)}</textarea></label>
+      <label class="field"><span>词义：写成「語＝意思」，用「；」隔开</span><textarea data-draft="gloss" lang="ja" rows="4">${esc(d.gloss)}</textarea></label>
+    </details>
+    ${s.edited ? `<p class="muted orig">千句帐里的原句：<span lang="ja">${esc(orig.ja)}</span></p>` : ''}
+    <div class="actions">
+      <button class="btn" data-action="sh-edit-cancel">取消</button>
+      <button class="btn primary" data-action="sh-edit-save">保存</button>
+    </div>
+    ${s.edited ? '<button class="btn small bad" data-action="sh-edit-reset">恢复成千句帐里的原句</button>' : ''}
+    <p class="muted">只改这台设备上的这一句，之后同步也不会被覆盖；测试、打分、点词都按改好的来。想让千句帐也改过来：去「导入·设置」→「改过的句子」，复制给小克。</p>
+  </article>`;
+}
+
+function startEdit() {
+  const s = currentShadow();
+  if (!s) return;
+  cancelHold();
+  stopLoop();
+  stopMedia();
+  closeWord();
+  state.shadow.editing = { id: s.id, ja: s.ja, zh: s.zh || '', hint: s.hint || '', gloss: s.gloss || '' };
+  render();
+  window.scrollTo(0, 0);
+}
+
+function saveEdit() {
+  const d = state.shadow.editing;
+  const s = d && store.getSentence(d.id);
+  if (!s) return;
+  const ja = d.ja.trim();
+  if (!ja) return toast('日语不能是空的');
+  // Readings and meanings of words that are gone from the sentence go too.
+  store.setEdit(s.id, { ja, zh: d.zh.trim(), hint: pruneHint(ja, d.hint.trim()), gloss: pruneGloss(ja, d.gloss.trim()) });
+  state.shadow.editing = null;
+  state.shadow.heard = null;
+  render();
+  toast(store.getSentence(s.id).edited ? '改好了（只改了这台设备上的）' : '和千句帐里的一样，没有改动');
+}
+
+function editsText() {
+  const list = store.getEdits();
+  const lines = [`千句跟读里改过的句子（${list.length} 句）：`];
+  for (const e of list) {
+    const o = e.orig || {};
+    lines.push('', e.id);
+    if (e.ja != null) lines.push(`日语原句：${o.ja || ''}`, `日语改成：${e.ja}`);
+    if (e.zh != null) lines.push(`中文原句：${o.zh || ''}`, `中文改成：${e.zh}`);
+    if (e.hint != null) lines.push(`读音提示改成：${e.hint}`);
+    if (e.gloss != null) lines.push(`词义改成：${e.gloss}`);
+  }
+  return lines.join('\n');
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch { ok = false; }
+    ta.remove();
+    return ok;
+  }
+}
+
+function editsSection() {
+  const list = store.getEdits();
+  if (!list.length) return '';
+  return `
+  <section class="card">
+    <h2>改过的句子（${list.length}）</h2>
+    <p class="muted">这些句子是在这台设备上改的，同步不会覆盖。复制给小克，等千句帐也改好、再同步之后，这里会自动清掉。</p>
+    <ul class="edits">${list.map((e) => `
+      <li><b>${esc(e.id)}</b><span lang="ja">${esc(e.orig?.ja || '')}</span><span class="arrow">→ <span lang="ja">${esc(e.ja ?? e.orig?.ja ?? '')}</span></span>${e.zh != null ? `<span class="muted">中文：${esc(e.zh)}</span>` : ''}</li>`).join('')}
+    </ul>
+    <div class="row"><button class="btn small primary" data-action="copy-edits">复制给小克</button></div>
+  </section>`;
 }
 
 // ----- tap a word in the 跟读 sentence: hear it alone, see what it means
@@ -1021,7 +1120,7 @@ function libItem(s) {
     : store.getAdded(s.id) === store.today() ? '<span class="badge new">今天新加</span>' : '';
   return `
   <li class="item ${open ? 'open' : ''}" data-action="lib-toggle" data-id="${esc(s.id)}">
-    <div class="item-top"><span>${esc(labelId(s))}</span><span class="badges">${levelBadge(store.getLevel(s.id))}${badge}</span></div>
+    <div class="item-top"><span>${esc(labelId(s))}</span><span class="badges">${s.edited ? '<span class="badge due">改过</span>' : ''}${levelBadge(store.getLevel(s.id))}${badge}</span></div>
     <p class="ja" lang="ja">${jaHtml(s)}</p>
     <p class="zh" lang="zh-CN">${esc(s.zh)}</p>
     ${stats ? `<p class="item-stats">${stats}</p>` : ''}
@@ -1121,6 +1220,8 @@ function viewSettings() {
     <button class="btn small" data-action="test-voice">试听</button>
   </section>
 
+  ${editsSection()}
+
   <section class="card">
     <h2>数据</h2>
     <p class="muted">句子和成绩只存在这台设备上。换手机、清除浏览器数据之前，先导出备份。备份里不含令牌。</p>
@@ -1198,7 +1299,7 @@ async function ghSync(fromForm) {
     if (!list.length) throw new Error('文件里没有找到句子表格。');
     const r = store.importSentences(list, 'github', { replaceSrc: true });
     store.setGithub({ lastSync: new Date().toISOString() });
-    state.msg = { kind: 'ok', text: `同步完成：共 ${r.total} 句，新增 ${r.added}，更新 ${r.updated}，删除 ${r.removed}。` };
+    state.msg = { kind: 'ok', text: `同步完成：共 ${r.total} 句，新增 ${r.added}，更新 ${r.updated}，删除 ${r.removed}。${r.folded ? `你改的 ${r.folded} 句，千句帐里也改好了。` : ''}` };
   } catch (e) {
     state.msg = { kind: 'err', text: e.message };
   }
@@ -1221,11 +1322,11 @@ async function autoSync() {
     if (!list.length) return;
     const r = store.importSentences(list, 'github', { replaceSrc: true });
     store.setGithub({ lastSync: new Date().toISOString() });
-    const changed = [r.added && `新增 ${r.added} 句`, r.updated && `更新 ${r.updated} 句`, r.removed && `删除 ${r.removed} 句`].filter(Boolean);
+    const changed = [r.added && `新增 ${r.added} 句`, r.updated && `更新 ${r.updated} 句`, r.removed && `删除 ${r.removed} 句`, r.folded && `你改的 ${r.folded} 句千句帐里也改好了`].filter(Boolean);
     if (changed.length) toast(`千句帐自动同步了：${changed.join('，')}`);
     // Redraw unless that would get in the way (typing, listening, recording).
     const typing = document.activeElement?.matches?.('input, textarea, select');
-    const busy = hold || state.shadow.listening || state.shadow.recording || state.quiz.run?.cur?.listening || state.shadow.word?.looping || state.shadow.word?.listening;
+    const busy = hold || state.shadow.listening || state.shadow.recording || state.quiz.run?.cur?.listening || state.shadow.word?.looping || state.shadow.word?.listening || state.shadow.editing;
     if (state.tab !== 'settings' && !typing && !busy) render();
   } catch {
     // stay quiet; the manual sync button shows what is wrong
@@ -1328,6 +1429,24 @@ const actions = {
     if (s) say(s.ja);
   },
   word: (el) => openWord(Number(el.dataset.i)),
+  'sh-edit': startEdit,
+  'sh-edit-save': saveEdit,
+  'sh-edit-cancel': () => {
+    state.shadow.editing = null;
+    render();
+  },
+  'sh-edit-reset': () => {
+    const d = state.shadow.editing;
+    if (!d || !confirm('恢复成千句帐里的原句？这台设备上对这句的修改会删掉。')) return;
+    store.clearEdit(d.id);
+    state.shadow.editing = null;
+    state.shadow.heard = null;
+    render();
+    toast('恢复成原句了');
+  },
+  'copy-edits': async () => {
+    toast((await copyText(editsText())) ? '复制好了，粘贴给小克就行' : '复制失败了，截图发给小克也可以');
+  },
   'word-close': () => {
     closeWord();
     render();
@@ -1421,7 +1540,7 @@ function bind() {
   };
   main.addEventListener('touchstart', (e) => {
     swipe = null;
-    if (state.tab !== 'shadow' || e.touches.length !== 1) return;
+    if (state.tab !== 'shadow' || state.shadow.editing || e.touches.length !== 1) return;
     if (e.target.closest('input, select, textarea, .chips, [data-hold], .word-sheet')) return; // these need the finger themselves
     const t = e.touches[0];
     swipe = { x: t.clientX, y: t.clientY, at: performance.now(), dir: '' };
@@ -1507,6 +1626,7 @@ function bind() {
       const out = $(`[data-out="${t.dataset.setting}"]`);
       if (out) out.textContent = t.dataset.setting === 'rate' ? `${v.toFixed(2)}x` : `${v.toFixed(1)} 倍`;
     }
+    if (t.dataset.draft && state.shadow.editing) state.shadow.editing[t.dataset.draft] = t.value;
     if (t.dataset.input === 'lib-q') {
       state.lib.q = t.value;
       renderLibList();
@@ -1569,7 +1689,10 @@ nativeApi().then((n) => {
   n.onResume(() => autoSync());
   n.onBackButton(() => {
     if (state.shadow.recording) toggleRecord();
-    else if (state.tab === 'shadow' && state.shadow.word) {
+    else if (state.tab === 'shadow' && state.shadow.editing) {
+      state.shadow.editing = null;
+      render();
+    } else if (state.tab === 'shadow' && state.shadow.word) {
       closeWord();
       render();
     } else if (state.tab === 'test' && state.quiz.run) quizQuit();

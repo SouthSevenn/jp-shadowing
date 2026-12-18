@@ -1,5 +1,5 @@
 // Offline support: network first, cached copy when offline.
-const CACHE = 'jps-0.7.0';
+const CACHE = 'jps-0.8.0';
 const ASSETS = [
   './',
   './index.html',

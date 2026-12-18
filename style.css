@@ -196,6 +196,18 @@ rt { font-size: .5em; font-weight: 400; color: var(--muted); letter-spacing: 0; 
 @media (prefers-reduced-motion: reduce) { .btn.rec-on { animation: none; } }
 .item-stats { font-size: 12px; color: var(--muted); margin: 4px 0 0; }
 
+/* change a sentence on the 跟读 page */
+.flash .meta .meta-edit { margin-left: auto; min-height: 28px; padding: 2px 8px; font-size: 13px; }
+.editor textarea { min-height: 0; font-size: 16px; line-height: 1.6; }
+.editor textarea[lang="ja"] { font-family: var(--font-ja); }
+.editor textarea[lang="zh-CN"] { font-family: var(--font-zh); }
+.editor details { margin: 4px 0 8px; }
+.editor .orig { margin: 6px 0 10px; }
+.editor .actions { margin: 12px 0 8px; }
+.edits { list-style: none; padding: 0; margin: 8px 0 0; font-size: 14px; }
+.edits li { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; border-bottom: 1px solid var(--line); line-height: 1.5; }
+.edits li .arrow { color: var(--ok); }
+
 /* tap a word on the 跟读 page */
 .ja.words .w { cursor: pointer; border-radius: 5px; transition: background-color .15s ease; }
 @media (hover: hover) { .ja.words .w:hover { background: var(--accent-soft); } }

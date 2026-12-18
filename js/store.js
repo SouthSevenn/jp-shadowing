@@ -12,6 +12,7 @@ const KEYS = {
   added: 'jps.added.v1',
   tests: 'jps.tests.v1',
   mastered: 'jps.mastered.v1',
+  edits: 'jps.edits.v1',
   settings: 'jps.settings.v1',
   github: 'jps.github.v1',
 };
@@ -39,10 +40,26 @@ let levels = load(KEYS.levels, {});
 let added = load(KEYS.added, {}); // id → 'YYYY-MM-DD' the sentence first showed up on this device
 let tests = { byId: {}, rounds: [], ...load(KEYS.tests, {}) };
 let mastered = load(KEYS.mastered, {}); // id → { day, at }: when it was last set to 熟练
+// id → { ja, zh, hint, gloss, at }: the sentence as changed on this device. It
+// sits on top of what syncing brings, so a sync doesn't undo it.
+let edits = load(KEYS.edits, {});
 let settings = { ...DEFAULTS, ...load(KEYS.settings, {}) };
 let github = { ...GITHUB_DEFAULTS, ...load(KEYS.github, {}) };
+let rawIndex = new Map(); // as imported
+let merged = []; // with this device's changes on top
 let index = new Map();
-const reindex = () => { index = new Map(sentences.map((s) => [s.id, s])); };
+const EDITABLE = ['ja', 'zh', 'hint', 'gloss'];
+function reindex() {
+  rawIndex = new Map(sentences.map((s) => [s.id, s]));
+  merged = sentences.map((s) => {
+    const e = edits[s.id];
+    if (!e) return s;
+    const out = { ...s, edited: true };
+    for (const k of EDITABLE) if (e[k] != null) out[k] = e[k];
+    return out;
+  });
+  index = new Map(merged.map((s) => [s.id, s]));
+}
 reindex();
 
 const pad = (n) => String(n).padStart(2, '0');
@@ -59,8 +76,29 @@ function stampNew() {
 }
 stampNew();
 
-export const getSentences = () => sentences;
+export const getSentences = () => merged;
 export const getSentence = (id) => index.get(id);
+export const getOriginal = (id) => rawIndex.get(id); // without this device's changes
+export const getEdits = () => merged.filter((s) => edits[s.id]).map((s) => ({ ...edits[s.id], id: s.id, orig: rawIndex.get(s.id) }));
+
+// Changes a sentence on this device only. Fields equal to the imported ones
+// are not kept; when nothing differs any more the change is dropped.
+export function setEdit(id, fields) {
+  const orig = rawIndex.get(id);
+  if (!orig) return;
+  const e = {};
+  for (const k of EDITABLE) if (fields[k] != null && fields[k] !== (orig[k] || '')) e[k] = fields[k];
+  if (Object.keys(e).length) edits[id] = { ...e, at: new Date().toISOString() };
+  else delete edits[id];
+  save(KEYS.edits, edits);
+  reindex();
+}
+
+export function clearEdit(id) {
+  delete edits[id];
+  save(KEYS.edits, edits);
+  reindex();
+}
 export const getReps = (id) => reps[id] || 0;
 export const getScore = (id) => scores[id]; // { best, last, n, at }
 export const getLevel = (id) => levels[id] || 0; // 0 not rated, 1 生疏, 2 能说, 3 熟练
@@ -94,7 +132,7 @@ export function importSentences(list, src, { replaceSrc = false } = {}) {
   let updated = 0;
   let removed = 0;
   for (const n of incoming) {
-    const old = index.get(n.id);
+    const old = rawIndex.get(n.id);
     if (!old) addedCount++;
     else if (!same(old, n)) updated++;
   }
@@ -109,13 +147,23 @@ export function importSentences(list, src, { replaceSrc = false } = {}) {
   } else {
     const byId = new Map(incoming.map((s) => [s.id, s]));
     sentences = sentences.map((s) => byId.get(s.id) || s);
-    for (const n of incoming) if (!index.has(n.id)) sentences.push(n);
+    for (const n of incoming) if (!rawIndex.has(n.id)) sentences.push(n);
   }
 
   save(KEYS.sentences, sentences);
+  // A change made on this device that the file now has too isn't needed any more.
+  let folded = 0;
+  for (const n of incoming) {
+    const e = edits[n.id];
+    if (e && (e.ja ?? n.ja) === n.ja && (e.zh ?? n.zh) === (n.zh || '')) {
+      delete edits[n.id];
+      folded++;
+    }
+  }
+  if (folded) save(KEYS.edits, edits);
   reindex();
   stampNew();
-  return { total: incoming.length, added: addedCount, updated, removed };
+  return { total: incoming.length, added: addedCount, updated, removed, folded };
 }
 
 // Days that brought new sentences, newest first: [{ day, n }].
@@ -128,7 +176,7 @@ export function addedDays() {
   return [...counts].map(([day, n]) => ({ day, n })).sort((a, b) => (a.day < b.day ? 1 : -1));
 }
 
-export const sentencesAddedOn = (day) => sentences.filter((s) => added[s.id] === day);
+export const sentencesAddedOn = (day) => merged.filter((s) => added[s.id] === day);
 
 export function recordTest(id, value) {
   const old = tests.byId[id] || { best: 0, n: 0 };
@@ -165,12 +213,12 @@ export function setLevel(id, level) {
 }
 
 // Sentences set to 熟练 on that day (and still 熟练).
-export const masteredOn = (day) => sentences.filter((s) => mastered[s.id]?.day === day);
+export const masteredOn = (day) => merged.filter((s) => mastered[s.id]?.day === day);
 
 // Backups never include the GitHub token.
 export function exportAll() {
   const { token, ...gh } = github;
-  return { app: 'jp-shadowing', version: 1, exported: new Date().toISOString(), sentences, progress, reps, scores, levels, added, tests, mastered, settings, github: gh };
+  return { app: 'jp-shadowing', version: 1, exported: new Date().toISOString(), sentences, progress, reps, scores, levels, added, tests, mastered, edits, settings, github: gh };
 }
 
 export function importAll(data) {
@@ -183,6 +231,7 @@ export function importAll(data) {
   added = data.added || {};
   tests = { byId: {}, rounds: [], ...(data.tests || {}) };
   mastered = data.mastered || {};
+  edits = data.edits || {};
   settings = { ...DEFAULTS, ...(data.settings || {}) };
   github = { ...GITHUB_DEFAULTS, ...(data.github || {}), token: github.token };
   save(KEYS.sentences, sentences);
@@ -193,6 +242,7 @@ export function importAll(data) {
   save(KEYS.added, added);
   save(KEYS.tests, tests);
   save(KEYS.mastered, mastered);
+  save(KEYS.edits, edits);
   save(KEYS.settings, settings);
   save(KEYS.github, github);
   reindex();
@@ -209,6 +259,7 @@ export function clearAll() {
   added = {};
   tests = { byId: {}, rounds: [] };
   mastered = {};
+  edits = {};
   settings = { ...DEFAULTS };
   github = { ...GITHUB_DEFAULTS };
   reindex();

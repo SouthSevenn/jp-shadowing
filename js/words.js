@@ -342,3 +342,6 @@ export function wordsHtml(text, hint, units, { ruby = true, active = -1 } = {}) 
   });
   return out + plain(i, text.length);
 }
+
+// The 词义 entries whose word is still in `text`.
+export const pruneGloss = (text, gloss) => parseGloss(gloss).filter((g) => String(text).includes(g.word)).map((g) => `${g.word}＝${g.meaning}`).join('；');

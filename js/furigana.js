@@ -105,3 +105,16 @@ export function hintNotes(text, hint) {
   rest = rest.replace(/^[\s、，,；;／/]+|[\s、，,；;／/]+$/g, '').replace(/([、，,；;／/]\s*){2,}/g, '；');
   return rest;
 }
+
+// The hint without the 「語（よみ）」 pairs whose word is no longer in `text`
+// (after the sentence was changed); notes after ； stay.
+export function pruneHint(text, hint) {
+  if (!hint) return '';
+  const kept = String(hint).replace(PAIR, (all, word) => (String(text).includes(word.trim()) || rubySegments(text, all).length ? all : ''));
+  return kept
+    .replace(/^[\s、，,]+|[\s、，,]+$/g, '')
+    .replace(/([、，,]\s*){2,}/g, '、')
+    .replace(/[、，,]\s*([；;])/g, '$1')
+    .replace(/([；;])\s*[、，,]/g, '$1')
+    .replace(/^[；;]\s*/, '');
+}
