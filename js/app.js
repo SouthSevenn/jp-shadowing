@@ -3,8 +3,10 @@ import * as store from './store.js';
 import * as speech from './speech.js';
 import { fetchGithubFile } from './github.js';
 import { DEMO_TEXT } from './demo.js';
+import { isNative, nativeApi } from './platform.js';
 
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
+const REPO = 'SouthSevenn/jp-shadowing';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -67,6 +69,16 @@ function render() {
   const views = { practice: viewPractice, shadow: viewShadow, library: viewLibrary, settings: viewSettings };
   $('#main').innerHTML = views[state.tab]();
   if (state.tab === 'library') renderLibList();
+  if (state.tab === 'settings' && isNative) checkNativeVoice();
+}
+
+async function checkNativeVoice() {
+  const ok = await speech.nativeJapaneseSupported();
+  const el = $('#native-voice-status');
+  if (!el) return;
+  el.innerHTML = ok
+    ? '<div class="msg ok">日语语音可以用。</div>'
+    : `<div class="warn">没找到日语语音。${NATIVE_VOICE_HELP}</div>`;
 }
 
 function viewEmpty() {
@@ -406,6 +418,7 @@ function libItem(s) {
 // ----- import & settings
 
 function voiceWarning() {
+  if (isNative) return ''; // checked on the settings page; failures show a toast
   if (!speech.ttsSupported) return '<div class="warn">这个浏览器不支持朗读，换 Chrome 试试。</div>';
   if (!speech.japaneseVoices().length) {
     return '<div class="warn">没找到日语语音。在手机设置里搜「文字转语音」，把首选引擎设成 Google，再在引擎设置里下载日语语音数据，然后重新打开这个页面。</div>';
@@ -413,7 +426,14 @@ function voiceWarning() {
   return '';
 }
 
+const NATIVE_VOICE_HELP = '在手机设置里搜「文字转语音」，把首选引擎设成 Google，再在引擎设置里下载日语语音数据。';
+
 function voiceField() {
+  if (isNative) {
+    return `<p class="muted">朗读用的是手机的系统语音引擎（Google 文字转语音）。</p>
+      <div id="native-voice-status"></div>
+      <button class="btn small" data-action="voice-install">打开语音数据设置</button>`;
+  }
   const voices = speech.japaneseVoices();
   if (!voices.length) return voiceWarning();
   const uri = store.getSettings().voiceURI;
@@ -488,7 +508,35 @@ function viewSettings() {
       <button class="btn small bad" data-action="reset">清空全部数据</button>
     </div>
   </section>
-  <p class="muted center">千句跟读 v${VERSION}</p>`;
+  <p class="muted center">千句跟读 v${VERSION}${isNative ? ' · App 版' : ' · 网页版'}</p>
+  ${isNative ? '<div class="row" style="justify-content:center"><button class="btn small" data-action="check-update">检查更新</button></div>' : ''}`;
+}
+
+const newer = (a, b) => {
+  const pa = a.split('.').map(Number);
+  const pb = b.split('.').map(Number);
+  for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
+  return false;
+};
+
+async function checkUpdate() {
+  toast('检查中…');
+  try {
+    const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { cache: 'no-store' });
+    if (!res.ok) throw new Error(String(res.status));
+    const rel = await res.json();
+    const latest = String(rel.tag_name || '').replace(/^v/, '');
+    if (latest && newer(latest, VERSION)) {
+      state.msg = { kind: 'info', text: `有新版本 v${latest}，点页面最下面的按钮下载。安装时选「更新」，句子和练习进度都会保留。` };
+      render();
+      $('#main').insertAdjacentHTML('beforeend', `<p class="center"><a class="btn primary" href="${esc(rel.html_url)}">去下载 v${esc(latest)}</a></p>`);
+      window.scrollTo(0, document.body.scrollHeight);
+    } else {
+      toast(`已经是最新版本（v${VERSION}）`);
+    }
+  } catch {
+    toast('检查失败，检查一下网络。');
+  }
 }
 
 function doImport(text, src, label) {
@@ -536,8 +584,18 @@ async function ghSync(fromForm) {
   render();
 }
 
-function exportBackup() {
-  const blob = new Blob([JSON.stringify(store.exportAll(), null, 1)], { type: 'application/json' });
+async function exportBackup() {
+  const text = JSON.stringify(store.exportAll(), null, 1);
+  const native = await nativeApi();
+  if (native) {
+    try {
+      await native.saveAndShare(`jp-shadowing-backup-${store.today()}.json`, text);
+    } catch (e) {
+      toast(`导出失败：${e.message || e}`);
+    }
+    return;
+  }
+  const blob = new Blob([text], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = `千句跟读-备份-${store.today()}.json`;
@@ -633,6 +691,8 @@ const actions = {
     render();
   },
   'test-voice': () => say('こんにちは。今日もよろしくお願いします。'),
+  'voice-install': () => speech.openVoiceInstall().catch(() => toast(NATIVE_VOICE_HELP)),
+  'check-update': checkUpdate,
   export: exportBackup,
   reset: () => {
     if (!confirm('清空所有句子、练习进度和设置？这个操作不能撤销。')) return;
@@ -719,6 +779,6 @@ bind();
 render();
 
 navigator.storage?.persist?.().catch(() => {});
-if ('serviceWorker' in navigator && !window.Capacitor && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+if ('serviceWorker' in navigator && !isNative && (location.protocol === 'https:' || location.hostname === 'localhost')) {
   navigator.serviceWorker.register('./sw.js').catch(() => {});
 }

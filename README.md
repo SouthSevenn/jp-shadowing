@@ -34,14 +34,28 @@
 
 ## 在手机上使用
 
-用 Chrome 打开网页版，菜单里选「添加到主屏幕」，用起来和 App 一样，离线也能打开。
+**安卓 App（推荐）**：在手机上打开 [最新版 APK](https://github.com/SouthSevenn/jp-shadowing/releases/latest/download/jp-shadowing.apk) 下载并安装。第一次安装时要允许浏览器「安装未知应用」。以后有新版本，在 App 的「导入·设置」最下面点「检查更新」。
+
+**网页版**：用 Chrome 打开 <https://southsevenn.github.io/jp-shadowing/>，菜单里选「添加到主屏幕」，离线也能打开。
+
+App 和网页版的数据是分开存的，选一个用就行（要换的话，用「导出备份 / 导入备份」搬数据）。
 
 朗读用的是手机自带的语音引擎。没有日语声音的话：在手机设置里搜「文字转语音」，首选引擎选 Google，在引擎设置里下载日语语音数据。
 
 ## 本地运行
 
-纯静态网页，没有构建步骤。用任何静态服务器打开这个目录就行，例如：
+网页版是纯静态网页，没有构建步骤，用任何静态服务器打开这个目录就行：
 
 ```
 python -m http.server 8765
 ```
+
+## APK 怎么打包
+
+APK 由 GitHub Actions（`.github/workflows/android.yml`）用 [Capacitor](https://capacitorjs.com/) 打包：
+
+1. `npm run build:www` 把网页复制到 `www/`，并把 `native/bridge.js`（系统朗读、语音识别、分享备份）打包成 `www/js/native.js`。
+2. `npx cap add android` 生成安卓工程，再用 `native/res/` 覆盖图标和启动画面。
+3. 用仓库 Secrets 里的密钥（`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`）签名。
+
+推送 `v*` 标签（例如 `v0.2.0`）会发布带 APK 的 Release。发版前记得同时改 `package.json` 和 `js/app.js` 里的版本号。

@@ -1,4 +1,8 @@
-// Text-to-speech and speech recognition through the browser's Web Speech API.
+// Text-to-speech and speech recognition: the browser's Web Speech API on the
+// web, the phone's own engines (through native.js) inside the APK.
+import { isNative, nativeApi } from './platform.js';
+
+export { isNative };
 
 const synth = typeof window !== 'undefined' ? window.speechSynthesis : undefined;
 let voices = [];
@@ -14,9 +18,21 @@ if (synth) {
   else synth.onvoiceschanged = refreshVoices;
 }
 
-export const ttsSupported = !!synth;
+export const ttsSupported = isNative || !!synth;
 export const onVoices = (f) => listeners.add(f);
-export const japaneseVoices = () => voices.filter((v) => /^ja([-_]|$)/i.test(v.lang));
+// Inside the app the system engine picks the voice, so there is nothing to choose.
+export const japaneseVoices = () => (isNative ? [] : voices.filter((v) => /^ja([-_]|$)/i.test(v.lang)));
+
+// Inside the app: true / false whether the engine has Japanese; null on the web.
+export async function nativeJapaneseSupported() {
+  const n = await nativeApi();
+  return n ? n.japaneseSupported() : null;
+}
+
+export async function openVoiceInstall() {
+  const n = await nativeApi();
+  if (n) await n.openInstall();
+}
 
 // 〇〇 marks a slot to fill in; it is read the way Japanese speakers read it.
 const forSpeech = (text) => String(text).replace(/〇〇/g, 'まるまる').replace(/\*\*/g, '');
@@ -25,6 +41,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Resolves true when finished, false on error, null when interrupted.
 export async function speak(text, { rate = 1, voiceURI = '' } = {}) {
+  if (isNative) return (await nativeApi()).speak(forSpeech(text), rate);
   if (!synth) return false;
   if (synth.speaking || synth.pending) {
     synth.cancel();
@@ -54,10 +71,13 @@ export async function speak(text, { rate = 1, voiceURI = '' } = {}) {
   });
 }
 
-export const stop = () => { if (synth) synth.cancel(); };
+export function stop() {
+  if (isNative) nativeApi().then((n) => n.stop());
+  else if (synth) synth.cancel();
+}
 
 const Recognition = typeof window !== 'undefined' ? (window.SpeechRecognition || window.webkitSpeechRecognition) : undefined;
-export const srSupported = !!Recognition;
+export const srSupported = isNative || !!Recognition;
 
 const SR_ERRORS = {
   'not-allowed': '没有麦克风权限，在浏览器设置里允许使用麦克风。',
@@ -67,7 +87,8 @@ const SR_ERRORS = {
   network: '语音识别要联网。',
 };
 
-export function listen() {
+export async function listen() {
+  if (isNative) return (await nativeApi()).listen();
   return new Promise((resolve, reject) => {
     const rec = new Recognition();
     rec.lang = 'ja-JP';

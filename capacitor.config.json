@@ -1,0 +1,11 @@
+{
+  "appId": "io.github.southsevenn.jpshadowing",
+  "appName": "千句跟读",
+  "webDir": "www",
+  "plugins": {
+    "SystemBars": {
+      "insetsHandling": "native",
+      "initialViewportFitValueHint": "cover"
+    }
+  }
+}
