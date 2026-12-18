@@ -1,7 +1,7 @@
-// Turns imported text into sentences: { id, ja, zh, hint, swap, section }.
+// Turns imported text into sentences: { id, ja, zh, hint, gloss, swap, section }.
 // Two formats are read:
 //   1. Markdown tables whose header has a 日本語 column (the 千句帐 layout:
-//      | # | 中文 | 日本語 | 读音提示 | 可替换 |). The nearest heading above a
+//      | # | 中文 | 日本語 | 读音提示 | 词义 | 可替换 |, 词义 optional). The nearest heading above a
 //      table becomes the sentences' section.
 //   2. Plain lines "日语<TAB>中文[<TAB>读音提示<TAB>可替换]". If the first
 //      column has no kana and the second does, the two are swapped.
@@ -31,6 +31,7 @@ function headerColumns(cells) {
     zh: find(/^(中文|汉语|chinese|意思|意味)$/i),
     ja,
     hint: find(/读音|読み|reading|注音/i),
+    gloss: find(/词义|詞義|単語|意味解释|gloss/i),
     swap: find(/替换|置き換え|swap|句型/i),
   };
 }
@@ -72,7 +73,7 @@ export function parseSentences(text) {
       if (cols === null) { cols = headerColumns(cells) || false; continue; }
       if (cols === false) continue;
       const get = (i) => (i >= 0 && i < cells.length ? cells[i] : '');
-      push({ id: get(cols.id), ja: get(cols.ja), zh: get(cols.zh), hint: get(cols.hint), swap: get(cols.swap), section });
+      push({ id: get(cols.id), ja: get(cols.ja), zh: get(cols.zh), hint: get(cols.hint), gloss: get(cols.gloss), swap: get(cols.swap), section });
       continue;
     }
 

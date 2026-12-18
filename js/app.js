@@ -7,9 +7,10 @@ import { isNative, nativeApi } from './platform.js';
 import * as recorder from './recorder.js';
 import { scoreSpeech } from './score.js';
 import { rubyHtml, hintNotes } from './furigana.js';
+import { wordUnits, wordsHtml } from './words.js';
 import { PASS, RETRY_COST, REACT, SELF, sentenceScore, pickRound, roundSummary, GRADE_WORDS } from './quiz.js';
 
-const VERSION = '0.6.0';
+const VERSION = '0.7.0';
 const REPO = 'SouthSevenn/jp-shadowing';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -24,7 +25,8 @@ const state = {
   quiz: { day: null, run: null },
   // level: which 熟练度 to step through ('all' or '0'–'3'); heard: last 🎤 result { id, text, value }
   // holding: the 🎤 button is held down; finishing: it was let go and the text is coming; live: text so far
-  shadow: { id: null, looping: false, hideJa: false, peek: false, level: 'all', heard: null, listening: false, holding: false, finishing: false, live: '', recording: false },
+  shadow: { id: null, looping: false, hideJa: false, peek: false, level: 'all', heard: null, listening: false, holding: false, finishing: false, live: '', recording: false, word: null },
+  // word: the word tapped in the 跟读 sentence { id, i, looping, n, listening, heard }
   lib: { q: '', open: null, level: 'all' },
   msg: null, // { kind: 'ok' | 'err' | 'info', text } on the import page
 };
@@ -522,6 +524,8 @@ function viewShadow() {
   const mine = recorder.lastRecording();
   const hasMine = !!mine && mine.id === s.id;
   const busy = sh.looping || sh.listening || sh.recording;
+  const units = hidden ? null : wordUnits(s.ja, s.hint, s.gloss);
+  const w = units && sh.word && sh.word.id === s.id && units[sh.word.i] ? sh.word : null;
   return `
   ${chips}
   <div class="shadow-nav">
@@ -534,7 +538,7 @@ function viewShadow() {
   <article class="card flash">
     <div class="meta"><span>${esc(s.section || '')}</span><span>${esc(labelId(s))}</span>${levelBadge(lv)}</div>
     <p class="zh" lang="zh-CN">${esc(s.zh)}</p>
-    <p class="ja ${hidden ? 'masked' : ''}" lang="ja" data-action="sh-peek">${jaHtml(s)}</p>
+    <p class="ja ${hidden ? 'masked' : 'words'}" lang="ja" data-action="sh-peek">${hidden ? jaHtml(s) : wordsHtml(s.ja, s.hint, units, { ruby: st.furigana, active: w ? w.i : -1 })}</p>
     ${hidden ? '' : hintHtml(s)}
     ${sh.hideJa ? `<p class="muted">${hidden ? '点模糊的日语可以偷看一眼' : '再点一下日语就藏起来'}</p>` : ''}
     ${sh.holding || sh.finishing ? liveHtml(sh) : heard ? heardHtml(heard.text, s) : ''}
@@ -579,8 +583,131 @@ function viewShadow() {
     <div class="range-row"><input type="range" min="0.5" max="1.3" step="0.05" value="${st.rate}" data-setting="rate"><output data-out="rate">${st.rate.toFixed(2)}x</output></div>
   </label>
   ${voiceWarning()}
+  <p class="muted">单个练词：点句子里的词，会单独读这个词，还能看意思、循环听、给这个词打分。</p>
   <p class="muted">换句：点「上一句 / 下一句」，或者在屏幕中间左右滑：向左滑下一句，向右滑上一句。</p>
-  <p class="muted">循环跟读：播放一遍，停下来留时间给你跟着说，再播放下一遍，每轮自动 +1 遍。先看着日语跟读，熟了再点「隐藏日语」。</p>`;
+  <p class="muted">循环跟读：播放一遍，停下来留时间给你跟着说，再播放下一遍，每轮自动 +1 遍。先看着日语跟读，熟了再点「隐藏日语」。</p>
+  ${w ? wordSheet(units[w.i], w) : ''}`;
+}
+
+// ----- tap a word in the 跟读 sentence: hear it alone, see what it means
+
+function wordSheet(u, w) {
+  const heard = w.heard
+    ? `<div class="heard">${w.heard.text ? `<span class="tag">识别到</span><span lang="ja">${esc(w.heard.text)}</span>${scoreTag(w.heard.value)}` : '没听清，再说一次试试？'}</div>`
+    : '';
+  const kindNote = u.kind === 'basic' ? '<span class="tag">常用小词</span>' : '';
+  return `
+  <div class="word-sheet" role="dialog" aria-label="单词">
+    <div class="ws-head">
+      <div class="ws-title"><span class="ws-word" lang="ja">${esc(u.word)}</span>${u.reading ? `<span class="ws-read" lang="ja">${esc(u.reading)}</span>` : ''}</div>
+      <button class="btn small ghost" data-action="word-close" aria-label="关闭">✕</button>
+    </div>
+    <p class="ws-mean">${kindNote}${u.meaning ? esc(u.meaning) : '<span class="muted">这个词还没有释义。</span>'}</p>
+    <div class="ws-btns">
+      <button class="btn" data-action="word-say">▶ 读这个词</button>
+      <button class="btn" data-action="word-slow">慢速</button>
+      <button class="btn ${w.looping ? 'active' : ''}" data-action="word-loop" ${w.listening ? 'disabled' : ''}>${w.looping ? `■ 停止（${w.n} 遍）` : '🔁 循环'}</button>
+      ${speech.srSupported ? `<button class="btn" data-action="word-listen" ${w.listening || w.looping ? 'disabled' : ''}>${w.listening ? '正在听…' : '🎤 跟读打分'}</button>` : ''}
+    </div>
+    ${heard}
+    <a class="ws-dict" href="https://cjjc.weblio.jp/content/${encodeURIComponent(u.word)}" target="_blank" rel="noopener">在 Weblio 日中词典里查 ›</a>
+  </div>`;
+}
+
+const currentWord = () => {
+  const s = currentShadow();
+  const w = state.shadow.word;
+  if (!s || !w || w.id !== s.id) return null;
+  return wordUnits(s.ja, s.hint, s.gloss)[w.i] || null;
+};
+
+let wordToken = 0;
+function stopWordLoop() {
+  wordToken++;
+  const w = state.shadow.word;
+  if (w?.looping) {
+    w.looping = false;
+    speech.stop();
+  }
+}
+
+function sayWord(slow = false) {
+  const u = currentWord();
+  if (!u) return null;
+  return say(u.reading || u.word, slow);
+}
+
+function openWord(i) {
+  const s = currentShadow();
+  if (!s) return;
+  const same = state.shadow.word && state.shadow.word.id === s.id && state.shadow.word.i === i;
+  stopLoop();
+  stopMedia();
+  if (!same) state.shadow.word = { id: s.id, i, looping: false, n: 0, listening: false, heard: null };
+  render();
+  sayWord();
+}
+
+function closeWord() {
+  stopWordLoop();
+  state.shadow.word = null;
+}
+
+// Says the word, waits about as long as it took (times the 跟读 pause setting), again and again.
+async function wordLoop() {
+  const w = state.shadow.word;
+  if (!w) return;
+  if (w.looping) {
+    stopWordLoop();
+    render();
+    return;
+  }
+  stopLoop();
+  stopMedia();
+  const my = ++wordToken;
+  Object.assign(w, { looping: true, n: 0, heard: null });
+  render();
+  const alive = () => w.looping && my === wordToken && state.shadow.word === w;
+  while (alive()) {
+    const t0 = performance.now();
+    const ok = await sayWord();
+    if (!alive() || ok === false) break;
+    if (ok === null) {
+      await sleep(300);
+      continue;
+    }
+    await sleep(Math.max(1000, (performance.now() - t0) * store.getSettings().gapFactor));
+    if (!alive()) break;
+    w.n++;
+    const b = $('[data-action="word-loop"]');
+    if (b) b.textContent = `■ 停止（${w.n} 遍）`;
+  }
+  if (my === wordToken && state.shadow.word === w) {
+    w.looping = false;
+    if (state.tab === 'shadow') render();
+  }
+}
+
+// Say just the word; scored against the word alone.
+async function wordListen() {
+  const w = state.shadow.word;
+  const u = currentWord();
+  if (!w || !u || w.listening) return;
+  stopWordLoop();
+  stopMedia();
+  Object.assign(w, { listening: true, heard: null });
+  render();
+  let text = null;
+  try {
+    text = await speech.listen();
+  } catch (e) {
+    toast(e.message);
+  }
+  w.listening = false;
+  if (state.shadow.word !== w) return;
+  const target = { ja: u.word, hint: u.reading ? `${u.word}（${u.reading}）` : '' };
+  w.heard = { text: text || '', value: text ? scoreSpeech(text, target).value : null };
+  if (state.tab === 'shadow') render();
 }
 
 function counterHtml(id) {
@@ -612,6 +739,7 @@ function afterRecordStop() {
 }
 
 function stopMedia() {
+  stopWordLoop();
   recorder.stopPlayback();
   if (recorder.isRecording()) recorder.stop().then(afterRecordStop);
 }
@@ -799,6 +927,7 @@ function moveShadowTo(id) {
   state.shadow.id = id;
   state.shadow.peek = false;
   state.shadow.heard = null;
+  closeWord();
   render();
   if (wasLooping) shadowLoop();
 }
@@ -1096,7 +1225,7 @@ async function autoSync() {
     if (changed.length) toast(`千句帐自动同步了：${changed.join('，')}`);
     // Redraw unless that would get in the way (typing, listening, recording).
     const typing = document.activeElement?.matches?.('input, textarea, select');
-    const busy = hold || state.shadow.listening || state.shadow.recording || state.quiz.run?.cur?.listening;
+    const busy = hold || state.shadow.listening || state.shadow.recording || state.quiz.run?.cur?.listening || state.shadow.word?.looping || state.shadow.word?.listening;
     if (state.tab !== 'settings' && !typing && !busy) render();
   } catch {
     // stay quiet; the manual sync button shows what is wrong
@@ -1144,6 +1273,7 @@ function switchTab(tab) {
     cancelHold();
     stopLoop();
     stopMedia();
+    closeWord();
     state.msg = null;
   }
   state.tab = tab;
@@ -1194,9 +1324,24 @@ const actions = {
   'sh-move': (el) => moveShadow(Number(el.dataset.d)),
   'sh-play': () => {
     const s = currentShadow();
-    recorder.stopPlayback();
+    stopMedia();
     if (s) say(s.ja);
   },
+  word: (el) => openWord(Number(el.dataset.i)),
+  'word-close': () => {
+    closeWord();
+    render();
+  },
+  'word-say': () => {
+    stopWordLoop();
+    sayWord();
+  },
+  'word-slow': () => {
+    stopWordLoop();
+    sayWord(true);
+  },
+  'word-loop': wordLoop,
+  'word-listen': wordListen,
   'sh-loop': shadowLoop,
   'sh-plus': () => {
     const s = currentShadow();
@@ -1277,7 +1422,7 @@ function bind() {
   main.addEventListener('touchstart', (e) => {
     swipe = null;
     if (state.tab !== 'shadow' || e.touches.length !== 1) return;
-    if (e.target.closest('input, select, textarea, .chips, [data-hold]')) return; // these need the finger themselves
+    if (e.target.closest('input, select, textarea, .chips, [data-hold], .word-sheet')) return; // these need the finger themselves
     const t = e.touches[0];
     swipe = { x: t.clientX, y: t.clientY, at: performance.now(), dir: '' };
   }, { passive: true });
@@ -1424,7 +1569,10 @@ nativeApi().then((n) => {
   n.onResume(() => autoSync());
   n.onBackButton(() => {
     if (state.shadow.recording) toggleRecord();
-    else if (state.tab === 'test' && state.quiz.run) quizQuit();
+    else if (state.tab === 'shadow' && state.shadow.word) {
+      closeWord();
+      render();
+    } else if (state.tab === 'test' && state.quiz.run) quizQuit();
     else if (state.tab !== 'test') switchTab('test');
     else n.exitApp();
   });

@@ -1,6 +1,6 @@
 {
   "name": "jp-shadowing",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "description": "千句跟读：看中文说日语、间隔复习、循环跟读的日语口语练习工具",
   "type": "module",

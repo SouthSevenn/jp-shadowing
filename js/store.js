@@ -81,7 +81,7 @@ export function setGithub(cfg) {
   save(KEYS.github, github);
 }
 
-const same = (a, b) => ['ja', 'zh', 'hint', 'swap', 'section'].every((k) => (a[k] || '') === (b[k] || ''));
+const same = (a, b) => ['ja', 'zh', 'hint', 'gloss', 'swap', 'section'].every((k) => (a[k] || '') === (b[k] || ''));
 
 // Merge imported sentences by id. Progress is keyed by id, so it survives.
 // replaceSrc: the import is the full list for that source (GitHub sync), so
