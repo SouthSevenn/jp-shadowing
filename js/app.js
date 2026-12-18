@@ -8,7 +8,7 @@ import * as recorder from './recorder.js';
 import { scoreSpeech } from './score.js';
 import { rubyHtml, hintNotes } from './furigana.js';
 
-const VERSION = '0.4.0';
+const VERSION = '0.4.1';
 const REPO = 'SouthSevenn/jp-shadowing';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -141,7 +141,9 @@ function statusOf(id) {
 function render() {
   document.querySelectorAll('.tabbar button').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab));
   const views = { practice: viewPractice, shadow: viewShadow, library: viewLibrary, settings: viewSettings };
-  $('#main').innerHTML = views[state.tab]();
+  const main = $('#main');
+  main.innerHTML = views[state.tab]();
+  main.classList.toggle('swipeable', state.tab === 'shadow');
   if (state.tab === 'library') renderLibList();
   if (state.tab === 'settings' && isNative) checkNativeVoice();
 }
@@ -415,6 +417,7 @@ function viewShadow() {
     <div class="range-row"><input type="range" min="0.5" max="1.3" step="0.05" value="${st.rate}" data-setting="rate"><output data-out="rate">${st.rate.toFixed(2)}x</output></div>
   </label>
   ${voiceWarning()}
+  <p class="muted">换句：点「上一句 / 下一句」，或者在屏幕中间左右滑：向左滑下一句，向右滑上一句。</p>
   <p class="muted">循环跟读：播放一遍，停下来留时间给你跟着说，再播放下一遍，每轮自动 +1 遍。先看着日语跟读，熟了再点「隐藏日语」。</p>`;
 }
 
@@ -638,6 +641,21 @@ function moveShadow(d) {
   const idx = list.findIndex((x) => x.id === state.shadow.id);
   const next = list[idx + d];
   if (next) moveShadowTo(next.id);
+}
+
+// A swipe on the 跟读 page: d = 1 for the next sentence, -1 for the previous.
+function swipeShadow(d) {
+  const list = shadowNav();
+  const idx = list.findIndex((x) => x.id === state.shadow.id);
+  const next = list[idx + d];
+  if (!next) {
+    toast(d > 0 ? '已经是最后一句了' : '已经是第一句了');
+    return false;
+  }
+  moveShadowTo(next.id);
+  $('.flash')?.classList.add(d > 0 ? 'enter-from-right' : 'enter-from-left');
+  navigator.vibrate?.(8);
+  return true;
 }
 
 function setShadowLevelFilter(v) {
@@ -1029,6 +1047,53 @@ const actions = {
 
 function bind() {
   const main = $('#main');
+
+  // 跟读: swipe left for the next sentence, right for the previous one. The
+  // card follows the finger a little while it moves sideways.
+  let swipe = null;
+  const resetCard = () => {
+    const card = $('.flash');
+    if (card) card.style.transform = card.style.opacity = card.style.transition = '';
+  };
+  main.addEventListener('touchstart', (e) => {
+    swipe = null;
+    if (state.tab !== 'shadow' || e.touches.length !== 1) return;
+    if (e.target.closest('input, select, textarea, .chips, [data-hold]')) return; // these need the finger themselves
+    const t = e.touches[0];
+    swipe = { x: t.clientX, y: t.clientY, at: performance.now(), dir: '' };
+  }, { passive: true });
+  main.addEventListener('touchmove', (e) => {
+    if (!swipe || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - swipe.x;
+    const dy = t.clientY - swipe.y;
+    if (!swipe.dir) {
+      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+      swipe.dir = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'h' : 'v';
+    }
+    if (swipe.dir !== 'h') return;
+    const card = $('.flash');
+    if (card) {
+      card.style.transition = 'none';
+      card.style.transform = `translateX(${Math.round(dx * 0.35)}px)`;
+      card.style.opacity = String(1 - Math.min(0.4, Math.abs(dx) / 600));
+    }
+  }, { passive: true });
+  main.addEventListener('touchend', (e) => {
+    const sw = swipe;
+    swipe = null;
+    if (!sw || sw.dir !== 'h') return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - sw.x;
+    const dy = t.clientY - sw.y;
+    const quick = performance.now() - sw.at < 1000;
+    if (Math.abs(dx) >= 60 && Math.abs(dx) > Math.abs(dy) * 1.5 && quick && swipeShadow(dx < 0 ? 1 : -1)) return;
+    resetCard();
+  });
+  main.addEventListener('touchcancel', () => {
+    swipe = null;
+    resetCard();
+  });
 
   // 🎤 buttons: a tap listens until the speaker stops; pressing and holding
   // listens until the finger lifts.

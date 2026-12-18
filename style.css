@@ -138,6 +138,12 @@ rt { font-size: .5em; font-weight: 400; color: var(--muted); letter-spacing: 0; 
 @media (hover: hover) and (pointer: fine) { .kbd-hint { display: block; } }
 
 /* shadow */
+#main.swipeable { touch-action: pan-y pinch-zoom; } /* sideways swipes are ours (change sentence) */
+.flash.enter-from-right { animation: enter-from-right .22s ease-out; }
+.flash.enter-from-left { animation: enter-from-left .22s ease-out; }
+@keyframes enter-from-right { from { transform: translateX(40px); opacity: .3; } }
+@keyframes enter-from-left { from { transform: translateX(-40px); opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .flash.enter-from-right, .flash.enter-from-left { animation: none; } }
 .shadow-nav { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: center; margin-bottom: 12px; }
 .shadow-nav select { font-size: 14px; padding: 8px; min-width: 0; }
 .counter .progress { margin-bottom: 6px; }
