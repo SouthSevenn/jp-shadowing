@@ -196,6 +196,34 @@ rt { font-size: .5em; font-weight: 400; color: var(--muted); letter-spacing: 0; 
 @media (prefers-reduced-motion: reduce) { .btn.rec-on { animation: none; } }
 .item-stats { font-size: 12px; color: var(--muted); margin: 4px 0 0; }
 
+/* 测试 */
+.rules { margin: 4px 0 8px; }
+.rules p b { color: var(--ink); }
+.rounds { list-style: none; padding: 0; margin: 0; }
+.rounds li { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; align-items: center; padding: 8px 2px; border-bottom: 1px solid var(--line); font-size: 14px; }
+.rounds li .muted { grid-column: 2; font-size: 12px; line-height: 1.4; }
+.grade-chip { grid-row: span 2; width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; font-weight: 800; font-size: 17px; }
+.grade-big { width: 84px; height: 84px; margin: 0 auto 10px; border-radius: 22px; display: grid; place-items: center; font-size: 46px; font-weight: 800; }
+.gS, .gA { background: var(--ok-soft); color: var(--ok); }
+.gB { background: var(--accent-soft); color: var(--accent); }
+.gC { background: var(--warn-soft); color: var(--warn); }
+.gD { background: var(--bad-soft); color: var(--bad); }
+.quiz-score { display: flex; gap: 14px; align-items: center; margin-top: 14px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); }
+.qs-num { text-align: center; min-width: 64px; }
+.qs-num b { display: block; font-size: 32px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.qs-num span { font-size: 11px; color: var(--muted); }
+.qs-num.good b { color: var(--ok); }
+.qs-num.mid b { color: var(--warn); }
+.qs-num.low b { color: var(--bad); }
+.qs-parts { list-style: none; padding: 0; margin: 0; font-size: 14px; line-height: 1.7; }
+.qs-parts .cost { color: var(--bad); }
+.self3 { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.results { list-style: none; padding: 0; margin: 0; }
+.results .item { cursor: default; }
+.results .ja { font-size: 16px; margin: 4px 0 2px; font-weight: 500; line-height: 1.6; }
+.results .ja:has(ruby) { line-height: 2; }
+.results .zh { font-size: 14px; color: var(--muted); margin: 4px 0 0; }
+
 /* forms */
 .field { display: block; margin: 12px 0; }
 .field > span { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }

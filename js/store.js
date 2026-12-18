@@ -1,6 +1,7 @@
-// Everything is kept in localStorage on the device: sentences, review
-// progress, read-aloud counts, scores, self-rated levels, settings and the
-// GitHub sync config.
+// Everything is kept in localStorage on the device: sentences, the day each
+// sentence first arrived, test results, read-aloud counts, scores, self-rated
+// levels, settings and the GitHub sync config. (progress is the review state
+// of the old 练习 page; it is only kept so backups stay complete.)
 
 const KEYS = {
   sentences: 'jps.sentences.v1',
@@ -8,16 +9,14 @@ const KEYS = {
   reps: 'jps.reps.v1',
   scores: 'jps.scores.v1',
   levels: 'jps.levels.v1',
+  added: 'jps.added.v1',
+  tests: 'jps.tests.v1',
   settings: 'jps.settings.v1',
   github: 'jps.github.v1',
 };
 
-const DEFAULTS = { newPerDay: 50, rate: 0.9, voiceURI: '', autoPlay: true, gapFactor: 1.3, shadowTarget: 100, furigana: true, autoSync: true };
+const DEFAULTS = { testSize: 50, rate: 0.9, voiceURI: '', autoPlay: true, gapFactor: 1.3, shadowTarget: 100, furigana: true, autoSync: true };
 const GITHUB_DEFAULTS = { owner: '', repo: '', branch: 'main', path: '千句帐.md', token: '', lastSync: '' };
-
-// Days until the next review after each correct answer:
-// learned today → day 1 → day 3 → day 7 → day 14 → day 30 → every 30 days.
-const GAPS = [1, 2, 4, 7, 16, 30];
 
 const load = (key, fallback) => {
   try {
@@ -36,6 +35,8 @@ let progress = load(KEYS.progress, {});
 let reps = load(KEYS.reps, {});
 let scores = load(KEYS.scores, {});
 let levels = load(KEYS.levels, {});
+let added = load(KEYS.added, {}); // id → 'YYYY-MM-DD' the sentence first showed up on this device
+let tests = { byId: {}, rounds: [], ...load(KEYS.tests, {}) };
 let settings = { ...DEFAULTS, ...load(KEYS.settings, {}) };
 let github = { ...GITHUB_DEFAULTS, ...load(KEYS.github, {}) };
 let index = new Map();
@@ -45,17 +46,25 @@ reindex();
 const pad = (n) => String(n).padStart(2, '0');
 const fmt = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 export const today = () => fmt(new Date());
-export function addDays(day, n) {
-  const [y, m, d] = day.split('-').map(Number);
-  return fmt(new Date(y, m - 1, d + n));
+
+// Sentences that arrived before the day was recorded (older versions) count
+// as arriving the first time this version runs.
+function stampNew() {
+  const t = today();
+  let changed = false;
+  for (const s of sentences) if (!added[s.id]) { added[s.id] = t; changed = true; }
+  if (changed) save(KEYS.added, added);
 }
+stampNew();
 
 export const getSentences = () => sentences;
 export const getSentence = (id) => index.get(id);
-export const getProgress = (id) => progress[id];
 export const getReps = (id) => reps[id] || 0;
 export const getScore = (id) => scores[id]; // { best, last, n, at }
 export const getLevel = (id) => levels[id] || 0; // 0 not rated, 1 生疏, 2 能说, 3 熟练
+export const getAdded = (id) => added[id] || '';
+export const getTest = (id) => tests.byId[id]; // { best, last, n, at, day }
+export const getRounds = () => tests.rounds; // newest last
 export const getSettings = () => settings;
 export const getGithub = () => github;
 
@@ -78,12 +87,12 @@ const same = (a, b) => ['ja', 'zh', 'hint', 'swap', 'section'].every((k) => (a[k
 export function importSentences(list, src, { replaceSrc = false } = {}) {
   const incoming = list.map((s) => ({ ...s, src }));
   const ids = new Set(incoming.map((s) => s.id));
-  let added = 0;
+  let addedCount = 0;
   let updated = 0;
   let removed = 0;
   for (const n of incoming) {
     const old = index.get(n.id);
-    if (!old) added++;
+    if (!old) addedCount++;
     else if (!same(old, n)) updated++;
   }
 
@@ -102,50 +111,33 @@ export function importSentences(list, src, { replaceSrc = false } = {}) {
 
   save(KEYS.sentences, sentences);
   reindex();
-  return { total: incoming.length, added, updated, removed };
+  stampNew();
+  return { total: incoming.length, added: addedCount, updated, removed };
 }
 
-const saveProgress = () => save(KEYS.progress, progress);
-
-// A new sentence counts toward today's quota the first time it is shown.
-export function markSeen(id) {
-  if (progress[id]) return;
-  const t = today();
-  progress[id] = { stage: 0, due: t, first: t, lapses: 0 };
-  saveProgress();
-}
-
-export function grade(id, ok) {
-  const t = today();
-  const p = progress[id] || (progress[id] = { stage: 0, due: t, first: t, lapses: 0 });
-  if (ok) {
-    p.due = addDays(t, GAPS[Math.min(p.stage, GAPS.length - 1)]);
-    p.stage += 1;
-    p.learned = true;
-  } else {
-    if (p.stage > 0) p.lapses += 1;
-    p.stage = 0;
-    p.due = t;
-  }
-  p.last = t;
-  saveProgress();
-}
-
-export function plan(filter = () => true) {
-  const t = today();
-  const due = [];
-  const fresh = [];
+// Days that brought new sentences, newest first: [{ day, n }].
+export function addedDays() {
+  const counts = new Map();
   for (const s of sentences) {
-    if (!filter(s)) continue;
-    const p = progress[s.id];
-    if (!p) fresh.push(s.id);
-    else if (p.due <= t) due.push(s.id);
+    const d = added[s.id];
+    if (d) counts.set(d, (counts.get(d) || 0) + 1);
   }
-  const newToday = Object.values(progress).filter((p) => p.first === t).length;
-  return { due, fresh, newLeft: Math.max(0, settings.newPerDay - newToday) };
+  return [...counts].map(([day, n]) => ({ day, n })).sort((a, b) => (a.day < b.day ? 1 : -1));
 }
 
-export const learnedCount = () => sentences.filter((s) => progress[s.id]?.learned).length;
+export const sentencesAddedOn = (day) => sentences.filter((s) => added[s.id] === day);
+
+export function recordTest(id, value) {
+  const old = tests.byId[id] || { best: 0, n: 0 };
+  tests.byId[id] = { best: Math.max(old.best, value), last: value, n: old.n + 1, at: new Date().toISOString(), day: today() };
+  save(KEYS.tests, tests);
+}
+
+// One finished round: { day (the batch tested), n, avg, pass, grade, at }.
+export function recordRound(round) {
+  tests.rounds = [...tests.rounds, round].slice(-200);
+  save(KEYS.tests, tests);
+}
 
 export function addRep(id, n = 1) {
   reps[id] = (reps[id] || 0) + n;
@@ -169,7 +161,7 @@ export function setLevel(id, level) {
 // Backups never include the GitHub token.
 export function exportAll() {
   const { token, ...gh } = github;
-  return { app: 'jp-shadowing', version: 1, exported: new Date().toISOString(), sentences, progress, reps, scores, levels, settings, github: gh };
+  return { app: 'jp-shadowing', version: 1, exported: new Date().toISOString(), sentences, progress, reps, scores, levels, added, tests, settings, github: gh };
 }
 
 export function importAll(data) {
@@ -179,6 +171,8 @@ export function importAll(data) {
   reps = data.reps || {};
   scores = data.scores || {};
   levels = data.levels || {};
+  added = data.added || {};
+  tests = { byId: {}, rounds: [], ...(data.tests || {}) };
   settings = { ...DEFAULTS, ...(data.settings || {}) };
   github = { ...GITHUB_DEFAULTS, ...(data.github || {}), token: github.token };
   save(KEYS.sentences, sentences);
@@ -186,9 +180,12 @@ export function importAll(data) {
   save(KEYS.reps, reps);
   save(KEYS.scores, scores);
   save(KEYS.levels, levels);
+  save(KEYS.added, added);
+  save(KEYS.tests, tests);
   save(KEYS.settings, settings);
   save(KEYS.github, github);
   reindex();
+  stampNew();
 }
 
 export function clearAll() {
@@ -198,6 +195,8 @@ export function clearAll() {
   reps = {};
   scores = {};
   levels = {};
+  added = {};
+  tests = { byId: {}, rounds: [] };
   settings = { ...DEFAULTS };
   github = { ...GITHUB_DEFAULTS };
   reindex();

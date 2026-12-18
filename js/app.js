@@ -7,8 +7,9 @@ import { isNative, nativeApi } from './platform.js';
 import * as recorder from './recorder.js';
 import { scoreSpeech } from './score.js';
 import { rubyHtml, hintNotes } from './furigana.js';
+import { PASS, RETRY_COST, REACT, SELF, sentenceScore, pickRound, roundSummary, GRADE_WORDS } from './quiz.js';
 
-const VERSION = '0.4.2';
+const VERSION = '0.5.0';
 const REPO = 'SouthSevenn/jp-shadowing';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -17,9 +18,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const pad = (n) => String(n).padStart(2, '0');
 
 const state = {
-  tab: 'practice',
-  scope: 'all',
-  session: null, // { queue, total, done, wrong, revealed, heard, listening }
+  tab: 'test',
+  // day: the batch picked on the 测试 home page; run: the round in progress
+  // { day, ids, i, results, retry, cur } with cur the sentence being asked.
+  quiz: { day: null, run: null },
   // level: which 熟练度 to step through ('all' or '0'–'3'); heard: last 🎤 result { id, text, value }
   // holding: the 🎤 button is held down; finishing: it was let go and the text is coming; live: text so far
   shadow: { id: null, looping: false, hideJa: false, peek: false, level: 'all', heard: null, listening: false, holding: false, finishing: false, live: '', recording: false },
@@ -44,14 +46,6 @@ function fmtTime(iso) {
   const d = new Date(iso);
   return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
-
-function sectionsInOrder() {
-  const seen = [];
-  for (const s of store.getSentences()) if (s.section && !seen.includes(s.section)) seen.push(s.section);
-  return seen;
-}
-
-const inScope = (s) => state.scope === 'all' || s.section === state.scope;
 
 async function say(text, slow = false) {
   const st = store.getSettings();
@@ -129,18 +123,11 @@ function micLabel(t, idle) {
 
 const HOLD_HINT = '短按：说完自动停 · 长按：按住一直听，松手结束';
 
-function statusOf(id) {
-  const p = store.getProgress(id);
-  if (!p) return ['new', '新'];
-  if (p.due <= store.today()) return ['due', '待复习'];
-  return ['learning', `下次 ${p.due.slice(5).replace('-', '/')}`];
-}
-
 // ---------- rendering
 
 function render() {
   document.querySelectorAll('.tabbar button').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab));
-  const views = { practice: viewPractice, shadow: viewShadow, library: viewLibrary, settings: viewSettings };
+  const views = { test: viewTest, shadow: viewShadow, library: viewLibrary, settings: viewSettings };
   const main = $('#main');
   main.innerHTML = views[state.tab]();
   main.classList.toggle('swipeable', state.tab === 'shadow');
@@ -170,140 +157,209 @@ function viewEmpty() {
   </div>`;
 }
 
-// ----- practice
+// ----- 测试: each day, the sentences that arrived that day
 
-function viewPractice() {
-  if (!store.getSentences().length) return viewEmpty();
-  const ses = state.session;
-  if (!ses) return viewPracticeHome();
-  if (!ses.queue.length) return viewPracticeDone();
-  return viewCard();
+const md = (day) => `${Number(day.slice(5, 7))}/${Number(day.slice(8, 10))}`;
+const dayLabel = (day) => (day === store.today() ? '今天' : md(day));
+
+function newCur() {
+  return { shownAt: performance.now(), hidden: false, pressAt: 0, seconds: null, tries: [], texts: [], miss: false, revealed: false, result: null, listening: false, holding: false, finishing: false, live: '' };
 }
 
-function viewPracticeHome() {
-  const secs = sectionsInOrder();
-  if (state.scope !== 'all' && !secs.includes(state.scope)) state.scope = 'all';
-  const { due, fresh, newLeft } = store.plan(inScope);
-  const newCount = Math.min(fresh.length, newLeft);
-  const total = due.length + newCount;
+const currentQuiz = () => {
+  const run = state.quiz.run;
+  return run && run.i < run.ids.length ? store.getSentence(run.ids[run.i]) : null;
+};
+
+// The batch the home page offers: the chosen day, else today, else the newest day.
+function quizDay() {
+  const days = store.addedDays();
+  const t = store.today();
+  if (state.quiz.day && days.some((d) => d.day === state.quiz.day)) return state.quiz.day;
+  if (days.some((d) => d.day === t)) return t;
+  return days[0]?.day || t;
+}
+
+function viewTest() {
+  if (!store.getSentences().length) return viewEmpty();
+  const run = state.quiz.run;
+  if (!run) return viewTestHome();
+  if (run.i >= run.ids.length) return viewTestDone();
+  return viewTestCard();
+}
+
+const RULES = `
+  <details class="calc rules"><summary>评分规则</summary>
+    <p><b>准确度</b>：和跟读打分一样，比对你说的和原句，0–100 分。</p>
+    <p><b>反应</b>：从出现中文到按下 🎤，${REACT.FREE} 秒内不扣分，${REACT.FREE}–${REACT.SLOW} 秒扣 ${REACT.SLOW_COST} 分，超过 ${REACT.SLOW} 秒扣 ${REACT.LATE_COST} 分。App 切到后台过就不计时。</p>
+    <p><b>重说</b>：第一次没到 ${PASS} 分，可以再说一次，第二次扣 ${RETRY_COST} 分，算两次里高的那次。</p>
+    <p><b>不会</b>：直接看答案，这句 0 分。</p>
+    <p>一句 ${PASS} 分以上算过关。整轮看平均分：S ≥ 90，A ≥ 80，B ≥ 70，C ≥ 60，其余 D。</p>
+    <p>手机不能语音识别时，看完答案自己评：说对了 ${SELF.good}，差一点 ${SELF.close}，不会 ${SELF.miss}。</p>
+  </details>`;
+
+function viewTestHome() {
   const st = store.getSettings();
+  const t = store.today();
+  const days = store.addedDays();
+  const day = quizDay();
+  const batch = store.sentencesAddedOn(day);
+  const size = Math.min(st.testSize, batch.length);
+  const testedToday = batch.filter((s) => store.getTest(s.id)?.day === t).length;
+  const roundsToday = store.getRounds().filter((r) => r.on === t);
+  const best = roundsToday.length ? Math.max(...roundsToday.map((r) => r.avg)) : null;
+  const history = store.getRounds().slice(-5).reverse();
   const gh = store.getGithub();
+  const noneToday = !days.some((d) => d.day === t);
   return `
   <section class="card stats">
-    <div class="stat"><b>${due.length}</b><span>今天要复习</span></div>
-    <div class="stat"><b>${newCount}</b><span>新句子</span></div>
-    <div class="stat"><b>${store.learnedCount()}</b><span>学过 / ${store.getSentences().length}</span></div>
+    <div class="stat"><b>${batch.length}</b><span>${day === t ? '今天新加' : `${md(day)} 新加`}</span></div>
+    <div class="stat"><b>${testedToday}</b><span>今天测过</span></div>
+    <div class="stat"><b>${best ?? '–'}</b><span>今天最好平均分</span></div>
   </section>
-  ${secs.length > 1 ? `
-  <label class="field"><span>范围</span>
-    <select data-change="scope">
-      <option value="all">全部</option>
-      ${secs.map((s) => `<option value="${esc(s)}" ${s === state.scope ? 'selected' : ''}>${esc(s)}</option>`).join('')}
-    </select>
-  </label>` : ''}
-  <button class="btn primary big" data-action="start" ${total ? '' : 'disabled'}>${total ? `开始（${total} 句）` : '今天没有要练的了 🎉'}</button>
-  <p class="muted">练法：看中文 → 先说出日语 → 再看答案 → 自己判断会不会。每天学 ${st.newPerDay} 句新的，今天还剩 ${newLeft} 句名额。</p>
+  ${days.length > 1 ? `<div class="chips" role="group" aria-label="选哪天加的句子">${days.slice(0, 7).map((d) => `
+    <button class="chip ${d.day === day ? 'on' : ''}" data-action="quiz-day" data-v="${d.day}">${dayLabel(d.day)}<small>${d.n}</small></button>`).join('')}
+  </div>` : ''}
+  ${noneToday && day === days[0]?.day ? `<p class="muted">今天还没有新句子，先测最近一批（${md(day)} 加的）。</p>` : ''}
+  <button class="btn primary big" data-action="quiz-start" ${size ? '' : 'disabled'}>${size ? `开始测试（${size} 句）` : '这天没有句子'}</button>
+  <p class="muted">测法：看中文 → 按 🎤 说出日语 → 自动打分、显示答案。一轮最多 ${st.testSize} 句，先出今天还没测过的、上次分低的。</p>
+  ${RULES}
+  ${history.length ? `
+  <h3 class="sub">最近的成绩</h3>
+  <ul class="rounds">${history.map((r) => `
+    <li><span class="grade-chip g${r.grade}">${r.grade}</span><span>${fmtTime(r.at)}${r.retry ? ' · 错题' : ''}</span><span class="muted">${md(r.day)} 的句子 · ${r.n} 句 · 平均 ${r.avg} · 过关 ${r.pass}</span></li>`).join('')}
+  </ul>` : ''}
   ${gh.token ? `<div class="row"><button class="btn small" data-action="gh-sync-quick">↻ 从 GitHub 同步</button>${gh.lastSync ? `<span class="muted">上次 ${fmtTime(gh.lastSync)}</span>` : ''}</div>` : ''}`;
 }
 
-function startSession() {
-  const { due, fresh, newLeft } = store.plan(inScope);
-  const newIds = fresh.slice(0, newLeft);
-  const queue = [...due, ...newIds];
-  state.session = { queue, newIds: new Set(newIds), total: queue.length, done: 0, wrong: 0, revealed: false, heard: null, listening: false };
+function quizStart(ids, { retry = false } = {}) {
+  const day = quizDay();
+  const list = ids || pickRound(store.sentencesAddedOn(day), { size: store.getSettings().testSize, today: store.today(), getTest: store.getTest });
+  if (!list.length) return;
+  state.quiz.run = { day, ids: list, i: 0, results: [], retry, cur: newCur() };
   render();
+  window.scrollTo(0, 0);
 }
 
-const currentCard = () => state.session && store.getSentence(state.session.queue[0]);
+function quizPress(cur) {
+  if (cur.pressAt) return;
+  cur.pressAt = performance.now();
+  cur.seconds = cur.hidden ? null : Math.round((cur.pressAt - cur.shownAt) / 100) / 10;
+}
 
+function partsHtml(r) {
+  if (r.skipped) return '<li>点了「不会」</li>';
+  if (r.self) return `<li>自评：${{ good: '说对了', close: '差一点', miss: '不会' }[r.self]}</li>`;
+  return [
+    `<li>准确度 <b>${r.acc}</b>${r.tries > 1 ? `（第 ${r.used + 1} 次）` : ''}</li>`,
+    `<li>反应 ${r.seconds == null ? '没计时' : `${r.seconds} 秒`}${r.react ? ` <b class="cost">−${r.react}</b>` : '，不扣分'}</li>`,
+    r.retry ? `<li>重说 <b class="cost">−${r.retry}</b></li>` : '',
+  ].join('');
+}
 
-function viewCard() {
-  const ses = state.session;
-  const id = ses.queue[0];
-  const s = store.getSentence(id);
+function viewTestCard() {
+  const run = state.quiz.run;
+  const s = currentQuiz();
   if (!s) {
-    ses.queue.shift();
-    return viewPractice();
+    quizNext(true);
+    return viewTest();
   }
-  const isNew = ses.newIds.has(id);
-  store.markSeen(id);
-  const pct = ses.total ? Math.round((ses.done / ses.total) * 100) : 0;
+  const cur = run.cur;
+  const n = run.ids.length;
+  const r = cur.result;
+  const sr = speech.srSupported;
+  const last = run.i === n - 1;
 
-  const answer = ses.revealed ? `
+  let feedback = '';
+  if (cur.holding || cur.finishing) feedback = liveHtml(cur);
+  else if (cur.miss && !cur.revealed) feedback = '<div class="heard">没听清，再说一次试试？（这次不算）</div>';
+  else if (!cur.revealed && cur.tries.length) {
+    feedback = `<div class="heard"><div><span class="tag">第 ${cur.tries.length} 次</span><span lang="ja">${esc(cur.texts.at(-1))}</span>${scoreTag(cur.tries.at(-1))}</div>
+      <p class="muted">没到 ${PASS} 分。可以再说一次（扣 ${RETRY_COST} 分，算高的那次），或者直接看答案。</p></div>`;
+  }
+
+  const answer = cur.revealed ? `
     <div class="answer">
       <p class="ja" lang="ja">${jaHtml(s)}</p>
       ${hintHtml(s)}
-      ${s.swap ? `<p class="hint"><span>替换</span>${esc(s.swap)}</p>` : ''}
       <div class="row">
         <button class="btn small" data-action="speak">▶ 朗读</button>
         <button class="btn small" data-action="speak-slow">慢速</button>
-        <button class="btn small" data-action="to-shadow" data-id="${esc(id)}">跟读这句</button>
       </div>
-    </div>` : '<p class="prompt">先张口说出日语，再看答案</p>';
+    </div>
+    ${r ? `
+    <div class="quiz-score">
+      <div class="qs-num ${r.value >= PASS ? 'good' : r.value >= 60 ? 'mid' : 'low'}"><b>${r.value}</b><span>本句得分</span></div>
+      <ul class="qs-parts">${partsHtml(r)}</ul>
+    </div>
+    ${r.text ? heardHtml(r.text, s) : ''}` : ''}` : '<p class="prompt">看着中文，直接用日语说出来</p>';
 
-  const buttons = ses.revealed
-    ? '<button class="btn bad" data-action="grade" data-ok="0">不会</button><button class="btn ok" data-action="grade" data-ok="1">会了</button>'
-    : `${speech.srSupported ? `<button class="btn hold-btn ${ses.holding ? 'holding' : ''}" data-action="listen" data-hold="pr" ${ses.listening && !ses.holding ? 'disabled' : ''}>${micLabel(ses, '🎤 说一句')}</button>` : ''}
-       <button class="btn primary ${speech.srSupported ? '' : 'span2'}" data-action="reveal">显示答案</button>`;
+  let buttons;
+  if (cur.revealed && r) {
+    buttons = `<button class="btn" data-action="to-shadow" data-id="${esc(s.id)}">去跟读</button>
+      <button class="btn primary" data-action="quiz-next">${last ? '看结果' : '下一句'}</button>`;
+  } else if (cur.revealed) { // no speech recognition: rate yourself
+    buttons = `<div class="self3">
+      <button class="btn bad" data-action="quiz-self" data-v="miss">不会</button>
+      <button class="btn" data-action="quiz-self" data-v="close">差一点</button>
+      <button class="btn ok" data-action="quiz-self" data-v="good">说对了</button></div>`;
+  } else if (sr) {
+    const again = cur.tries.length > 0;
+    buttons = `<button class="btn hold-btn ${cur.holding ? 'holding' : ''} ${again ? '' : 'primary'}" data-action="quiz-listen" data-hold="qz" ${cur.listening && !cur.holding ? 'disabled' : ''}>${micLabel(cur, again ? `🎤 再说一次（−${RETRY_COST}）` : '🎤 说出日语')}</button>
+      ${again ? '<button class="btn" data-action="quiz-reveal">看答案</button>' : '<button class="btn bad" data-action="quiz-skip">不会</button>'}`;
+  } else {
+    buttons = '<button class="btn bad" data-action="quiz-skip">不会</button><button class="btn primary" data-action="quiz-reveal">显示答案</button>';
+  }
 
   return `
-  <div class="session-top"><span>${ses.done} / ${ses.total}</span><button class="btn small ghost" data-action="quit">结束</button></div>
-  <div class="progress"><i style="width:${pct}%"></i></div>
+  <div class="session-top"><span>第 ${run.i + 1} / ${n} 句${run.retry ? ' · 错题重测' : ''}</span><button class="btn small ghost" data-action="quiz-quit">结束</button></div>
+  <div class="progress"><i style="width:${Math.round((run.i / n) * 100)}%"></i></div>
   <article class="card flash">
-    <div class="meta">
-      <span class="badge ${isNew ? 'new' : 'due'}">${isNew ? '新句' : '复习'}</span>
-      <span>${esc(s.section || '')}</span><span>${esc(labelId(s))}</span>${levelBadge(store.getLevel(id))}
-    </div>
+    <div class="meta"><span>${esc(s.section || '')}</span><span>${esc(labelId(s))}</span></div>
     <p class="zh" lang="zh-CN">${esc(s.zh || '（没有中文）')}</p>
-    ${ses.holding || ses.finishing ? liveHtml(ses) : ses.heard != null ? heardHtml(ses.heard, ses.revealed ? s : null) : ''}
+    ${feedback}
     ${answer}
   </article>
   <div class="actions">${buttons}</div>
-  ${speech.srSupported && !ses.revealed ? `<p class="muted center hold-hint">🎤 ${HOLD_HINT}</p>` : ''}
-  <p class="muted center kbd-hint">键盘：空格 显示答案 · 1 不会 · 2 会了</p>`;
+  ${sr && !cur.revealed ? `<p class="muted center hold-hint">🎤 ${HOLD_HINT}</p>` : ''}
+  <p class="muted center kbd-hint">键盘：回车 下一句</p>`;
 }
 
-function viewPracticeDone() {
-  const ses = state.session;
+function viewTestDone() {
+  const run = state.quiz.run;
+  const sum = roundSummary(run.results);
+  const sorted = [...run.results].sort((a, b) => a.value - b.value);
+  const wrong = run.results.filter((r) => r.value < PASS);
   return `
   <div class="card done">
-    <div class="big-ico">🎉</div>
-    <h2>这一轮练完了</h2>
-    <p class="muted">练了 ${ses.total} 句，中间点了 ${ses.wrong} 次「不会」。明天记得回来复习。</p>
-    <button class="btn primary big" data-action="quit">回到首页</button>
-  </div>`;
+    <div class="grade-big g${sum.grade}">${sum.grade}</div>
+    <h2>${GRADE_WORDS[sum.grade]}</h2>
+    <p class="muted">${sum.n} 句 · 平均 ${sum.avg} 分 · 过关 ${sum.pass} 句（${PASS} 分以上）</p>
+  </div>
+  <div class="actions">
+    ${wrong.length ? `<button class="btn primary" data-action="quiz-retry">错题重测（${wrong.length} 句）</button>` : ''}
+    <button class="btn ${wrong.length ? '' : 'primary span2'}" data-action="quiz-home">回到测试首页</button>
+  </div>
+  <h3 class="sub">这一轮的句子（分低的在前）</h3>
+  <ul class="results">${sorted.map((r) => {
+    const s = store.getSentence(r.id);
+    if (!s) return '';
+    return `
+    <li class="item">
+      <div class="item-top"><span>${esc(labelId(s))}</span>${scoreTag(r.value)}</div>
+      <p class="zh" lang="zh-CN">${esc(s.zh)}</p>
+      <p class="ja" lang="ja">${jaHtml(s)}</p>
+      <div class="row"><button class="btn small" data-action="speak-id" data-id="${esc(s.id)}">▶ 朗读</button><button class="btn small" data-action="to-shadow" data-id="${esc(s.id)}">去跟读</button></div>
+    </li>`;
+  }).join('')}</ul>`;
 }
 
-function reveal() {
-  const ses = state.session;
-  if (!ses || ses.revealed) return;
-  ses.revealed = true;
-  render();
-  if (store.getSettings().autoPlay) say(currentCard().ja);
-}
-
-function grade(ok) {
-  const ses = state.session;
-  if (!ses || !ses.revealed) return;
-  const id = ses.queue.shift();
-  store.grade(id, ok);
-  if (ok) ses.done++;
-  else {
-    ses.wrong++;
-    ses.queue.splice(Math.min(ses.queue.length, 4), 0, id); // comes back a few cards later
-  }
-  ses.revealed = false;
-  ses.heard = null;
-  speech.stop();
-  render();
-}
-
-async function listen() {
-  const ses = state.session;
-  const s = currentCard();
-  if (!ses || !s || ses.listening) return;
-  ses.listening = true;
-  ses.heard = null;
+async function quizListen() {
+  const cur = state.quiz.run?.cur;
+  const s = currentQuiz();
+  if (!cur || !s || cur.listening || cur.revealed) return;
+  quizPress(cur);
+  Object.assign(cur, { listening: true, miss: false });
   speech.stop();
   render();
   let text = null;
@@ -312,14 +368,81 @@ async function listen() {
   } catch (e) {
     toast(e.message);
   }
-  finishPracticeListen(ses, s, text);
+  finishQuizListen(cur, s, text);
 }
 
-function finishPracticeListen(ses, s, text) {
-  if (text) store.recordScore(s.id, scoreSpeech(text, s).value);
-  Object.assign(ses, { listening: false, holding: false, finishing: false, live: '' });
-  if (text != null && ses.queue[0] === s.id) ses.heard = text;
-  if (state.session === ses && state.tab === 'practice') render();
+function finishQuizListen(cur, s, text) {
+  Object.assign(cur, { listening: false, holding: false, finishing: false, live: '' });
+  if (state.quiz.run?.cur !== cur || cur.revealed) return; // moved on meanwhile
+  if (text) {
+    cur.texts.push(text);
+    cur.tries.push(scoreSpeech(text, s).value);
+    if (cur.tries.at(-1) >= PASS || cur.tries.length >= 2) return quizReveal();
+  } else cur.miss = true;
+  if (state.tab === 'test') render();
+}
+
+function quizFinalize(cur, extra = {}) {
+  const run = state.quiz.run;
+  const s = currentQuiz();
+  if (!run || !s || cur.result) return;
+  const sc = sentenceScore({ tries: cur.tries, seconds: cur.seconds, ...extra });
+  cur.result = { id: s.id, ...sc, seconds: cur.seconds, tries: cur.tries.length, text: sc.used >= 0 ? cur.texts[sc.used] : '', skipped: !!extra.skipped, self: extra.self || null };
+  store.recordTest(s.id, sc.value);
+  run.results.push(cur.result);
+}
+
+function quizReveal() {
+  const cur = state.quiz.run?.cur;
+  const s = currentQuiz();
+  if (!cur || !s || cur.revealed) return;
+  cancelHold();
+  cur.revealed = true;
+  if (speech.srSupported) quizFinalize(cur, cur.tries.length ? {} : { skipped: true });
+  if (state.tab === 'test') render();
+  if (store.getSettings().autoPlay) say(s.ja);
+}
+
+function quizSkip() {
+  const cur = state.quiz.run?.cur;
+  if (!cur || cur.revealed) return;
+  cancelHold();
+  quizFinalize(cur, { skipped: true });
+  quizReveal();
+}
+
+function quizSelf(kind) {
+  const cur = state.quiz.run?.cur;
+  if (!cur || !cur.revealed || cur.result) return;
+  quizFinalize(cur, { self: kind });
+  quizNext();
+}
+
+// silent: called while drawing, for a sentence that was deleted by a sync.
+function quizNext(silent = false) {
+  const run = state.quiz.run;
+  if (!run || run.i >= run.ids.length) return;
+  if (!silent && !run.cur.result) return;
+  speech.stop();
+  run.i++;
+  while (run.i < run.ids.length && !store.getSentence(run.ids[run.i])) run.i++;
+  run.cur = newCur();
+  if (run.i >= run.ids.length && run.results.length) {
+    store.recordRound({ day: run.day, on: store.today(), ...roundSummary(run.results), retry: run.retry, at: new Date().toISOString() });
+  }
+  if (!silent) {
+    render();
+    window.scrollTo(0, 0);
+  }
+}
+
+function quizQuit() {
+  const run = state.quiz.run;
+  if (run && run.i < run.ids.length && run.results.length && !confirm('结束这一轮测试？已经测过的句子，分数会保留。')) return;
+  cancelHold();
+  speech.stop();
+  state.quiz.run = null;
+  render();
 }
 
 // ----- shadowing
@@ -536,17 +659,22 @@ function finishShadowListen(s, text) {
 
 // ----- press and hold the 🎤 button: listen until the finger lifts
 
-let hold = null; // { kind: 'sh' | 'pr', s, target, ctrl, error }
+let hold = null; // { kind: 'sh' | 'qz', s, target, ctrl, error }
 
 function holdBegin(kind) {
   if (hold) return;
-  const target = kind === 'sh' ? state.shadow : state.session;
-  const s = kind === 'sh' ? currentShadow() : currentCard();
+  const target = kind === 'sh' ? state.shadow : state.quiz.run?.cur;
+  const s = kind === 'sh' ? currentShadow() : currentQuiz();
   if (!target || !s || target.listening) return;
   if (kind === 'sh') {
     stopLoop();
     stopMedia();
-  } else speech.stop();
+  } else {
+    if (target.revealed) return;
+    quizPress(target);
+    target.miss = false;
+    speech.stop();
+  }
   Object.assign(target, { listening: true, holding: true, finishing: false, live: '', heard: null });
   navigator.vibrate?.(12);
   render();
@@ -578,7 +706,7 @@ async function holdEnd() {
     }
   } else if (h.error) toast(h.error.message);
   if (h.kind === 'sh') finishShadowListen(h.s, text);
-  else finishPracticeListen(h.target, h.s, text);
+  else finishQuizListen(h.target, h.s, text);
 }
 
 // Leaving the page while holding: stop listening and drop the result.
@@ -679,12 +807,15 @@ function setShadowLevelFilter(v) {
 // ----- library
 
 function viewLibrary() {
-  if (!store.getSentences().length) return viewEmpty();
-  const { due } = store.plan();
+  const all = store.getSentences();
+  if (!all.length) return viewEmpty();
+  const t = store.today();
+  const fresh = all.filter((s) => store.getAdded(s.id) === t).length;
+  const tested = all.filter((s) => store.getTest(s.id)).length;
   return `
   <input type="search" placeholder="搜日语、中文或编号" value="${esc(state.lib.q)}" data-input="lib-q">
   ${levelChips(state.lib.level, 'lib-level')}
-  <p class="muted">共 ${store.getSentences().length} 句 · 学过 ${store.learnedCount()} · 今天要复习 ${due.length}</p>
+  <p class="muted">共 ${all.length} 句 · 今天新加 ${fresh} · 测过 ${tested}</p>
   <div id="lib-list"></div>`;
 }
 
@@ -712,14 +843,17 @@ function renderLibList() {
 }
 
 function libItem(s) {
-  const [cls, label] = statusOf(s.id);
   const open = state.lib.open === s.id;
   const reps = store.getReps(s.id);
   const sc = store.getScore(s.id);
-  const stats = [reps ? `读了 ${reps} 遍` : '', sc ? `最高 ${sc.best} 分` : ''].filter(Boolean).join(' · ');
+  const te = store.getTest(s.id);
+  const stats = [reps ? `读了 ${reps} 遍` : '', sc ? `打分最高 ${sc.best}` : '', te ? `测试 ${te.last} 分（最高 ${te.best}）` : ''].filter(Boolean).join(' · ');
+  const badge = te
+    ? `<span class="badge ${te.last >= PASS ? 'learning' : te.last >= 60 ? 'due' : 'lv1'}">测 ${te.last}</span>`
+    : store.getAdded(s.id) === store.today() ? '<span class="badge new">今天新加</span>' : '';
   return `
   <li class="item ${open ? 'open' : ''}" data-action="lib-toggle" data-id="${esc(s.id)}">
-    <div class="item-top"><span>${esc(labelId(s))}</span><span class="badges">${levelBadge(store.getLevel(s.id))}<span class="badge ${cls}">${esc(label)}</span></span></div>
+    <div class="item-top"><span>${esc(labelId(s))}</span><span class="badges">${levelBadge(store.getLevel(s.id))}${badge}</span></div>
     <p class="ja" lang="ja">${jaHtml(s)}</p>
     <p class="zh" lang="zh-CN">${esc(s.zh)}</p>
     ${stats ? `<p class="item-stats">${stats}</p>` : ''}
@@ -769,7 +903,7 @@ function viewSettings() {
   return `
   <section class="card">
     <h2>导入句子</h2>
-    <p class="muted">认两种格式：千句帐的表格（# | 中文 | 日本語 | 读音提示 | 可替换），或者一行一句「日语 ⇥ 中文」（中间用 Tab 隔开）。编号相同的句子会被更新，练习进度不会丢。</p>
+    <p class="muted">认两种格式：千句帐的表格（# | 中文 | 日本語 | 读音提示 | 可替换），或者一行一句「日语 ⇥ 中文」（中间用 Tab 隔开）。编号相同的句子会被更新，测试成绩、跟读次数都会保留。</p>
     ${msg}
 
     <h3 class="sub">从 GitHub 私有仓库同步</h3>
@@ -804,8 +938,8 @@ function viewSettings() {
   </section>
 
   <section class="card">
-    <h2>练习设置</h2>
-    <label class="field"><span>每天新句数</span><input type="number" min="1" max="500" inputmode="numeric" value="${st.newPerDay}" data-setting="newPerDay"></label>
+    <h2>测试和朗读</h2>
+    <label class="field"><span>每轮测试最多几句</span><input type="number" min="1" max="200" inputmode="numeric" value="${st.testSize}" data-setting="testSize"></label>
     <label class="field"><span>朗读速度</span>
       <div class="range-row"><input type="range" min="0.5" max="1.3" step="0.05" value="${st.rate}" data-setting="rate"><output data-out="rate">${st.rate.toFixed(2)}x</output></div>
     </label>
@@ -813,7 +947,7 @@ function viewSettings() {
       <div class="range-row"><input type="range" min="0.8" max="3" step="0.1" value="${st.gapFactor}" data-setting="gapFactor"><output data-out="gapFactor">${st.gapFactor.toFixed(1)} 倍</output></div>
     </label>
     <label class="field"><span>每句跟读目标遍数</span><input type="number" min="1" max="1000" inputmode="numeric" value="${st.shadowTarget}" data-setting="shadowTarget"></label>
-    <label class="check"><input type="checkbox" data-setting="autoPlay" ${st.autoPlay ? 'checked' : ''}>显示答案时自动朗读</label>
+    <label class="check"><input type="checkbox" data-setting="autoPlay" ${st.autoPlay ? 'checked' : ''}>测试时显示答案后自动朗读</label>
     <label class="check"><input type="checkbox" data-setting="furigana" ${st.furigana ? 'checked' : ''}>在汉字和英文上面标读音（来自「读音提示」）</label>
     <div class="field"><span>日语声音</span><div id="voice-field">${voiceField()}</div></div>
     <button class="btn small" data-action="test-voice">试听</button>
@@ -821,7 +955,7 @@ function viewSettings() {
 
   <section class="card">
     <h2>数据</h2>
-    <p class="muted">句子和练习进度只存在这台设备上。换手机、清除浏览器数据之前，先导出备份。备份里不含令牌。</p>
+    <p class="muted">句子和成绩只存在这台设备上。换手机、清除浏览器数据之前，先导出备份。备份里不含令牌。</p>
     <div class="row">
       <button class="btn small" data-action="export">导出备份</button>
       <label class="btn small">导入备份<input type="file" id="backup-import" accept=".json,application/json" hidden></label>
@@ -847,7 +981,7 @@ async function checkUpdate() {
     const rel = await res.json();
     const latest = String(rel.tag_name || '').replace(/^v/, '');
     if (latest && newer(latest, VERSION)) {
-      state.msg = { kind: 'info', text: `有新版本 v${latest}，点页面最下面的按钮下载。安装时选「更新」，句子和练习进度都会保留。` };
+      state.msg = { kind: 'info', text: `有新版本 v${latest}，点页面最下面的按钮下载。安装时选「更新」，句子和成绩都会保留。` };
       render();
       $('#main').insertAdjacentHTML('beforeend', `<p class="center"><a class="btn primary" href="${esc(rel.html_url)}">去下载 v${esc(latest)}</a></p>`);
       window.scrollTo(0, document.body.scrollHeight);
@@ -923,7 +1057,7 @@ async function autoSync() {
     if (changed.length) toast(`千句帐自动同步了：${changed.join('，')}`);
     // Redraw unless that would get in the way (typing, listening, recording).
     const typing = document.activeElement?.matches?.('input, textarea, select');
-    const busy = hold || state.shadow.listening || state.shadow.recording || state.session?.listening;
+    const busy = hold || state.shadow.listening || state.shadow.recording || state.quiz.run?.cur?.listening;
     if (state.tab !== 'settings' && !typing && !busy) render();
   } catch {
     // stay quiet; the manual sync button shows what is wrong
@@ -956,7 +1090,7 @@ async function exportBackup() {
 async function importBackup(file) {
   try {
     store.importAll(JSON.parse(await file.text()));
-    state.session = null;
+    state.quiz = { day: null, run: null };
     state.msg = { kind: 'ok', text: '备份恢复好了。' };
   } catch {
     state.msg = { kind: 'err', text: '这个文件不是千句跟读的备份。' };
@@ -985,18 +1119,28 @@ const actions = {
     render();
     toast('示例句导入好了');
   },
-  start: startSession,
-  quit: () => {
-    cancelHold();
-    state.session = null;
-    speech.stop();
+  'quiz-day': (el) => {
+    state.quiz.day = el.dataset.v;
     render();
   },
-  reveal,
-  grade: (el) => grade(el.dataset.ok === '1'),
-  listen,
-  speak: () => say(currentCard().ja),
-  'speak-slow': () => say(currentCard().ja, true),
+  'quiz-start': () => quizStart(),
+  'quiz-listen': quizListen,
+  'quiz-skip': quizSkip,
+  'quiz-reveal': quizReveal,
+  'quiz-self': (el) => quizSelf(el.dataset.v),
+  'quiz-next': () => quizNext(),
+  'quiz-quit': quizQuit,
+  'quiz-retry': () => {
+    const run = state.quiz.run;
+    const ids = run.results.filter((r) => r.value < PASS).map((r) => r.id);
+    quizStart(ids.sort(() => Math.random() - 0.5), { retry: true });
+  },
+  'quiz-home': () => {
+    state.quiz.run = null;
+    render();
+  },
+  speak: () => say(currentQuiz().ja),
+  'speak-slow': () => say(currentQuiz().ja, true),
   'speak-id': (el) => {
     const s = store.getSentence(el.dataset.id);
     if (s) say(s.ja);
@@ -1065,9 +1209,9 @@ const actions = {
   'check-update': checkUpdate,
   export: exportBackup,
   reset: () => {
-    if (!confirm('清空所有句子、练习进度和设置？这个操作不能撤销。')) return;
+    if (!confirm('清空所有句子、成绩和设置？这个操作不能撤销。')) return;
     store.clearAll();
-    state.session = null;
+    state.quiz = { day: null, run: null };
     state.shadow.id = null;
     render();
     toast('已清空');
@@ -1190,10 +1334,6 @@ function bind() {
       store.setSetting(t.dataset.setting, v);
       toast('已保存');
     }
-    if (t.dataset.change === 'scope') {
-      state.scope = t.value;
-      render();
-    }
     if (t.dataset.change === 'sh-pick') moveShadowTo(t.value);
     if (t.id === 'file-import' && t.files[0]) {
       const file = t.files[0];
@@ -1211,13 +1351,9 @@ function bind() {
   });
 
   document.addEventListener('keydown', (e) => {
-    if (state.tab !== 'practice' || !state.session?.queue.length) return;
-    if (e.target instanceof Element && e.target.matches('input, textarea, select')) return;
-    if (e.code === 'Space') {
-      e.preventDefault();
-      reveal();
-    } else if (e.key === '1') grade(false);
-    else if (e.key === '2') grade(true);
+    if (state.tab !== 'test' || e.key !== 'Enter' || !state.quiz.run?.cur?.result) return;
+    if (e.target instanceof Element && e.target.matches('input, textarea, select, button')) return;
+    quizNext();
   });
 
   speech.onVoices(() => {
@@ -1231,16 +1367,19 @@ render();
 autoSync();
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') autoSync();
+  // Time spent in another app doesn't count as thinking time.
+  const cur = state.quiz.run?.cur;
+  if (document.visibilityState === 'hidden' && cur && !cur.pressAt) cur.hidden = true;
 });
 
-// Android back button: leave the current round, then go back to 练习, then exit.
+// Android back button: stop recording, leave the current test round, go back to 测试, then exit.
 nativeApi().then((n) => {
   if (!n) return;
   n.onResume(() => autoSync());
   n.onBackButton(() => {
     if (state.shadow.recording) toggleRecord();
-    else if (state.tab === 'practice' && state.session) actions.quit();
-    else if (state.tab !== 'practice') switchTab('practice');
+    else if (state.tab === 'test' && state.quiz.run) quizQuit();
+    else if (state.tab !== 'test') switchTab('test');
     else n.exitApp();
   });
 });
