@@ -371,15 +371,25 @@ body.player-paused .eq i { animation-play-state: paused; }
 .pl-hero { display: flex; gap: 14px; align-items: center; }
 .pl-hero h2 { font-size: 19px; margin: 0 0 2px; }
 .pl-hero .muted { margin: 0; }
-.pl-actions { display: flex; gap: 8px; margin-top: 14px; }
-.pl-actions .btn.primary { flex: 1; }
-.mode-btn { flex: none; font-size: 14px; padding: 8px 12px; }
-.pl-set summary { font-size: 13px; color: var(--muted); margin: 12px 0 2px; }
-.pl-set[open] summary { color: var(--accent); margin-bottom: 8px; }
+.btn.block { width: 100%; }
+.pl-playall { margin-top: 14px; }
+/* 播放设置 */
+.play-set { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.card > .play-set:first-child, h2 + .play-set { margin-top: 0; padding-top: 0; border-top: 0; }
+.ps-title { display: inline-flex; align-items: center; gap: 6px; font-size: 15px; font-weight: 600; color: var(--ink); margin: 0 0 6px; }
+.ps-title svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.set-card { padding: 12px 14px; margin: 4px 0 0; }
+.set-card summary { list-style: none; margin: 0; display: flex; align-items: center; gap: 10px; color: var(--ink); }
+.set-card summary::-webkit-details-marker { display: none; }
+.set-card summary .ps-title { margin: 0; flex: none; }
+.set-card summary small { flex: 1; min-width: 0; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.set-card .chev { flex: none; color: var(--muted); font-size: 20px; line-height: 1; transition: transform .15s ease; }
+.set-card[open] .chev { transform: rotate(90deg); }
+.set-card .play-set { margin-top: 12px; }
 .opt-row { display: flex; align-items: center; gap: 10px; }
 .opt-row > span { font-size: 14px; color: var(--muted); flex: none; width: 3.5em; }
 .opt-row .chips { margin: 4px 0; }
-.pl-set .check { margin: 8px 0 4px; font-size: 14px; }
+.play-set .check { margin: 8px 0 4px; font-size: 14px; }
 .btn svg, .pl-go svg, .pl svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 .btn svg { width: 18px; height: 18px; }
 .btn svg .fill, .pl-go svg .fill, .pl svg .fill, .more svg .fill { fill: currentColor; stroke: none; }

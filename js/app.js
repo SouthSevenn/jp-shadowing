@@ -11,7 +11,7 @@ import { wordUnits, wordsHtml, pruneGloss } from './words.js';
 import { PASS, RETRY_COST, REACT, SELF, sentenceScore, pickRound, roundSummary, GRADE_WORDS } from './quiz.js';
 import * as player from './player.js';
 
-const VERSION = '0.9.0';
+const VERSION = '0.9.1';
 const REPO = 'SouthSevenn/jp-shadowing';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -1094,6 +1094,7 @@ const ICON = {
   close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
   more: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6" class="fill"/><circle cx="12" cy="12" r="1.6" class="fill"/><circle cx="19" cy="12" r="1.6" class="fill"/></svg>',
   back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
+  gear: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>',
   // 播放模式
   list: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/></svg>',
   one: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/><path d="M11 10.5l1.5-1v5.5" stroke-width="1.8"/></svg>',
@@ -1154,6 +1155,10 @@ function renderLibList() {
   if (!q) {
     const on = playingMeta();
     el.innerHTML = `
+    <details class="card set-card" data-details="pl-set" ${state.lib.setOpen ? 'open' : ''}>
+      <summary><span class="ps-title">${ICON.gear}播放设置</span><small data-out="play-sum">${esc(playSummary())}</small><span class="chev" aria-hidden="true">›</span></summary>
+      <div class="play-set">${playSetHtml()}</div>
+    </details>
     <h3 class="pls-title">歌单 <small>点开看句子，点一句就从那句开始放</small></h3>
     <div class="pls">${playlists(all).map((pl) => `
       <div class="pl-card ${on?.pl === pl.key ? 'live' : ''}" role="button" tabindex="0" data-action="pl-open" data-v="${esc(pl.key)}">
@@ -1187,14 +1192,9 @@ function renderLibList() {
 // One 歌单: header, 熟练度 filter (it also decides what plays), the sentences.
 function viewPlaylist(all) {
   const key = state.lib.pl;
-  const st = store.getSettings();
   const pool = all.filter(inSec(key));
   const items = pool.filter(levelMatch(state.lib.level));
-  const mode = st.playMode in player.MODES ? st.playMode : 'list';
-  const g = player.GAPS[st.playGap] || player.GAPS.short;
-  const opt = (k, v, label) => `<button class="chip ${st[k] === v ? 'on' : ''}" data-action="play-opt" data-k="${k}" data-v="${v}">${label}</button>`;
-  const zhOk = speech.hasChineseVoice();
-  const lvName = state.lib.level === 'all' ? '' : ` · ${LEVELS[Number(state.lib.level)]}`;
+  const lvName = state.lib.level === 'all' ? '' : LEVELS[Number(state.lib.level)];
   return `
   <button class="btn small ghost back" data-action="pl-back">${ICON.back}歌单</button>
   <section class="card pl-head">
@@ -1202,22 +1202,42 @@ function viewPlaylist(all) {
       ${coverHtml(key, true)}
       <div><h2>${esc(secName(key))}</h2><p class="muted">${pool.length} 句${levelSummary(pool) ? ` · ${levelSummary(pool)}` : ''}</p></div>
     </div>
-    <div class="pl-actions">
-      <button class="btn primary" data-action="pl-play" data-v="${esc(key)}" ${items.length ? '' : 'disabled'}>${ICON.play}播放${lvName ? `「${lvName.slice(3)}」` : '全部'}（${items.length}）</button>
-      <button class="btn mode-btn" data-action="play-mode" aria-label="播放模式：${player.MODES[mode]}，点一下换">${ICON[mode]}${player.MODES[mode]}</button>
+    <button class="btn primary block pl-playall" data-action="pl-play" data-v="${esc(key)}" ${items.length ? '' : 'disabled'}>${ICON.play}播放${lvName ? `「${lvName}」` : '全部'}（${items.length}）</button>
+    <div class="play-set">
+      <h3 class="ps-title">${ICON.gear}播放设置</h3>
+      ${playSetHtml()}
     </div>
-    <details class="pl-set" data-details="pl-set" ${state.lib.setOpen ? 'open' : ''}>
-      <summary>播放设置：每句读 ${st.playRepeat} 遍 · 读完停 ${g.label}${st.playZh && zhOk ? ' · 先读中文' : ''}</summary>
-      <div class="opt-row"><span>每句读</span><div class="chips">${[1, 2, 3].map((v) => opt('playRepeat', v, `${v} 遍`)).join('')}</div></div>
-      <div class="opt-row"><span>读完停</span><div class="chips">${Object.entries(player.GAPS).map(([k, x]) => opt('playGap', k, x.label)).join('')}</div></div>
-      <label class="check"><input type="checkbox" data-setting="playZh" ${st.playZh && zhOk ? 'checked' : ''} ${zhOk ? '' : 'disabled'}>每句先读一遍中文意思${zhOk ? '' : '（这个浏览器没有中文声音）'}</label>
-      <p class="muted small">${isNative
-        ? '锁屏、切到别的 App 也会接着放；通知栏里能暂停、下一句、停止。在 App 里朗读、录音、打分时自动暂停。'
-        : '网页版放的时候屏幕保持常亮，锁屏或切走就停。想锁屏听，用 App 版。'}</p>
-    </details>
   </section>
   ${levelChips(state.lib.level, 'lib-level', pool)}
   ${items.length ? `<ol class="songs">${items.map((s, i) => songRow(s, i)).join('')}</ol>` : '<p class="muted center">这个歌单里没有这一档的句子</p>'}`;
+}
+
+// 播放设置: on the 歌单 page, folded on the 歌单 list, and in 导入·设置.
+function playSummary() {
+  const st = store.getSettings();
+  const g = player.GAPS[st.playGap] || player.GAPS.short;
+  return `${player.MODES[st.playMode] || player.MODES.list} · 每句 ${st.playRepeat} 遍 · 停 ${g.label}${st.playZh && speech.hasChineseVoice() ? ' · 先读中文' : ''}`;
+}
+
+function playSetHtml() {
+  const st = store.getSettings();
+  const zhOk = speech.hasChineseVoice();
+  const chip = (action, k, v, label, on) => `<button class="chip ${on ? 'on' : ''}" data-action="${action}" data-k="${k}" data-v="${v}">${label}</button>`;
+  return `
+  <div class="opt-row"><span>模式</span><div class="chips">${player.MODE_ORDER.map((m) => chip('play-mode-set', 'playMode', m, player.MODES[m], st.playMode === m)).join('')}</div></div>
+  <div class="opt-row"><span>每句读</span><div class="chips">${[1, 2, 3].map((v) => chip('play-opt', 'playRepeat', v, `${v} 遍`, st.playRepeat === v)).join('')}</div></div>
+  <div class="opt-row"><span>读完停</span><div class="chips">${Object.entries(player.GAPS).map(([k, x]) => chip('play-opt', 'playGap', k, x.label, st.playGap === k)).join('')}</div></div>
+  <label class="check"><input type="checkbox" data-setting="playZh" ${st.playZh && zhOk ? 'checked' : ''} ${zhOk ? '' : 'disabled'}>每句先读一遍中文意思${zhOk ? '' : '（这个浏览器没有中文声音）'}</label>
+  <p class="muted small">${isNative
+    ? '锁屏、切到别的 App 也会接着放；通知栏里能暂停、下一句、停止。在 App 里朗读、录音、打分时自动暂停。正在放的时候改设置，会从当前这句用新设置接着放。'
+    : '网页版放的时候屏幕保持常亮，锁屏或切走就停。想锁屏听，用 App 版。正在放的时候改设置，会从当前这句用新设置接着放。'}</p>`;
+}
+
+// After a setting changed (here or from the bar): light up the right chips without redrawing the page.
+function syncPlaySet() {
+  const st = store.getSettings();
+  document.querySelectorAll('[data-action="play-mode-set"], [data-action="play-opt"]').forEach((c) => c.classList.toggle('on', String(st[c.dataset.k]) === c.dataset.v));
+  document.querySelectorAll('[data-out="play-sum"]').forEach((e) => { e.textContent = playSummary(); });
 }
 
 // A sentence as a 歌: in a 歌单 (i ≥ 0) a tap plays from it; in search results a tap unfolds it.
@@ -1292,11 +1312,14 @@ function cycleMode() {
   const cur = store.getSettings().playMode;
   const i = player.MODE_ORDER.indexOf(cur);
   const mode = player.MODE_ORDER[(i + 1) % player.MODE_ORDER.length];
+  setPlayMode(mode);
+  toast(player.MODES[mode]);
+}
+
+function setPlayMode(mode) {
   store.setSetting('playMode', mode);
   player.setMode(mode);
-  toast(player.MODES[mode]);
-  if (state.tab === 'library' && state.lib.pl) render();
-  else renderPlayer();
+  syncPlaySet();
 }
 
 function markPlaying() {
@@ -1452,6 +1475,11 @@ function viewSettings() {
     <label class="check"><input type="checkbox" data-setting="furigana" ${st.furigana ? 'checked' : ''}>在汉字和英文上面标读音（来自「读音提示」）</label>
     <div class="field"><span>日语声音</span><div id="voice-field">${voiceField()}</div></div>
     <button class="btn small" data-action="test-voice">试听</button>
+  </section>
+
+  <section class="card">
+    <h2>循环播放（句库的歌单）</h2>
+    <div class="play-set">${playSetHtml()}</div>
   </section>
 
   ${editsSection()}
@@ -1672,13 +1700,15 @@ const actions = {
     }
     startPlay(state.lib.pl, state.lib.level, el.dataset.id);
   },
-  'play-mode': cycleMode,
   'play-opt': (el) => {
     const v = el.dataset.k === 'playRepeat' ? Number(el.dataset.v) : el.dataset.v;
     if (store.getSettings()[el.dataset.k] === v) return;
     store.setSetting(el.dataset.k, v);
-    render();
+    syncPlaySet();
     player.setOpts(playOpts());
+  },
+  'play-mode-set': (el) => {
+    if (store.getSettings().playMode !== el.dataset.v) setPlayMode(el.dataset.v);
   },
   'play-from': (el) => {
     const s = store.getSentence(el.dataset.id);
@@ -1914,7 +1944,7 @@ function bind() {
       }
       store.setSetting(t.dataset.setting, v);
       if (t.dataset.setting === 'playZh') {
-        render();
+        syncPlaySet();
         player.setOpts(playOpts());
       } else toast('已保存');
     }
