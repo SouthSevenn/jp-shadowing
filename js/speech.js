@@ -35,23 +35,32 @@ export async function openVoiceInstall() {
 }
 
 // 〇〇 marks a slot to fill in; it is read the way Japanese speakers read it.
-const forSpeech = (text) => String(text).replace(/〇〇/g, 'まるまる').replace(/\*\*/g, '');
+export const forSpeech = (text) => String(text).replace(/〇〇/g, 'まるまる').replace(/\*\*/g, '');
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// A Chinese voice, for reading the meaning (循环播放's 先读中文).
+const chineseVoice = () => voices.find((v) => /^(zh|cmn)[-_](CN|Hans)/i.test(v.lang)) || voices.find((v) => /^(zh|cmn)([-_]|$)/i.test(v.lang));
+export const hasChineseVoice = () => isNative || !!chineseVoice();
+
+let speakGen = 0; // bumped by every speak() and stop()
+
 // Resolves true when finished, false on error, null when interrupted.
-export async function speak(text, { rate = 1, voiceURI = '' } = {}) {
-  if (isNative) return (await nativeApi()).speak(forSpeech(text), rate);
+export async function speak(text, { rate = 1, voiceURI = '', lang = 'ja-JP' } = {}) {
+  if (isNative) return (await nativeApi()).speak(forSpeech(text), rate, lang);
   if (!synth) return false;
+  const my = ++speakGen;
   if (synth.speaking || synth.pending) {
     synth.cancel();
     await wait(60); // Chrome may drop an utterance queued right after cancel()
+    if (my !== speakGen) return null; // stopped, or something else spoke meanwhile
   }
   return new Promise((resolve) => {
     const u = new SpeechSynthesisUtterance(forSpeech(text));
-    u.lang = 'ja-JP';
+    const zh = /^zh/i.test(lang);
+    u.lang = zh ? 'zh-CN' : 'ja-JP';
     u.rate = rate;
-    const voice = (voiceURI && voices.find((v) => v.voiceURI === voiceURI)) || japaneseVoices()[0];
+    const voice = zh ? chineseVoice() : (voiceURI && voices.find((v) => v.voiceURI === voiceURI)) || japaneseVoices()[0];
     if (voice) u.voice = voice;
     let settled = false;
     let started = false;
@@ -72,6 +81,7 @@ export async function speak(text, { rate = 1, voiceURI = '' } = {}) {
 }
 
 export function stop() {
+  speakGen++;
   if (isNative) nativeApi().then((n) => n.stop());
   else if (synth) synth.cancel();
 }

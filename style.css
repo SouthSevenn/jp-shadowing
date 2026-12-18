@@ -324,3 +324,122 @@ ol { padding-left: 20px; font-size: 14px; line-height: 1.75; margin: 6px 0; }
 }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
 #main:has(.word-sheet) { padding-bottom: 330px; }
+
+/* 句库: 歌单 */
+.pls-title { font-size: 15px; margin: 18px 2px 8px; display: flex; align-items: baseline; gap: 8px; }
+.pls-title small { font-size: 12px; font-weight: 400; color: var(--muted); }
+.pls { display: flex; flex-direction: column; gap: 8px; }
+.pl-card {
+  display: flex; align-items: center; gap: 12px; background: var(--card); border: 1px solid var(--line);
+  border-radius: 14px; padding: 8px 8px 8px 8px; cursor: pointer;
+}
+.pl-card:active { background: var(--accent-soft); }
+.pl-card.live { border-color: var(--ok); }
+.pl-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.pl-meta b { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-meta small { font-size: 12px; color: var(--muted); }
+.pl-go {
+  appearance: none; border: 0; flex: none; width: 40px; height: 40px; border-radius: 99px; cursor: pointer;
+  background: var(--accent-soft); color: var(--accent); display: grid; place-items: center;
+}
+.pl-go svg { width: 18px; height: 18px; }
+.cover {
+  --h: 220; flex: none; width: 52px; height: 52px; border-radius: 12px; position: relative; overflow: hidden;
+  display: grid; place-items: center; color: #fff;
+  background: linear-gradient(135deg, hsl(var(--h) 55% 52%), hsl(calc(var(--h) + 35) 60% 40%));
+}
+.cover b { font-size: 17px; font-weight: 700; letter-spacing: .02em; }
+.cover.big { width: 84px; height: 84px; border-radius: 16px; }
+.cover.big b { font-size: 26px; }
+.cover .eq { position: absolute; right: 5px; bottom: 5px; display: none; }
+.pl-card.live .cover .eq, .cover.live .eq { display: inline-flex; }
+
+/* the 正在放 bars (cover, row number) */
+.eq { gap: 2px; align-items: flex-end; height: 12px; }
+.eq i { width: 3px; height: 100%; background: currentColor; border-radius: 1px; animation: eq .9s ease-in-out infinite; }
+.eq i:nth-child(2) { animation-delay: -.3s; }
+.eq i:nth-child(3) { animation-delay: -.6s; }
+@keyframes eq { 0%, 100% { transform: scaleY(.3); } 50% { transform: scaleY(1); } }
+.eq i { transform-origin: bottom; }
+body.player-paused .eq i { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) { .eq i { animation: none; transform: scaleY(.7); } }
+
+/* one 歌单 */
+.btn.back { min-height: 34px; padding: 4px 8px 4px 2px; margin: 0 0 6px -4px; color: var(--accent); }
+.btn.back svg { width: 18px; height: 18px; }
+.pl-head { padding: 14px 16px; }
+.pl-hero { display: flex; gap: 14px; align-items: center; }
+.pl-hero h2 { font-size: 19px; margin: 0 0 2px; }
+.pl-hero .muted { margin: 0; }
+.pl-actions { display: flex; gap: 8px; margin-top: 14px; }
+.pl-actions .btn.primary { flex: 1; }
+.mode-btn { flex: none; font-size: 14px; padding: 8px 12px; }
+.pl-set summary { font-size: 13px; color: var(--muted); margin: 12px 0 2px; }
+.pl-set[open] summary { color: var(--accent); margin-bottom: 8px; }
+.opt-row { display: flex; align-items: center; gap: 10px; }
+.opt-row > span { font-size: 14px; color: var(--muted); flex: none; width: 3.5em; }
+.opt-row .chips { margin: 4px 0; }
+.pl-set .check { margin: 8px 0 4px; font-size: 14px; }
+.btn svg, .pl-go svg, .pl svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.btn svg { width: 18px; height: 18px; }
+.btn svg .fill, .pl-go svg .fill, .pl svg .fill, .more svg .fill { fill: currentColor; stroke: none; }
+.muted.small { font-size: 12px; margin: 8px 0 0; line-height: 1.5; }
+
+/* a sentence as a 歌 */
+.songs { list-style: none; padding: 0; margin: 0; }
+.item.song { display: flex; align-items: flex-start; gap: 4px; padding: 10px 4px 10px 10px; }
+.song .no { flex: none; width: 26px; padding-top: 21px; text-align: center; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.song .no .eq { display: none; color: var(--ok); }
+.song.playing .no b { display: none; }
+.song.playing .no .eq { display: inline-flex; }
+.song-body { flex: 1; min-width: 0; }
+.song .more {
+  appearance: none; border: 0; background: none; color: var(--muted); flex: none; width: 34px; height: 34px;
+  border-radius: 99px; display: grid; place-items: center; cursor: pointer; margin-top: 12px;
+}
+.song .more svg { width: 18px; height: 18px; }
+.song .more:active { background: var(--line); }
+.song-more { cursor: default; }
+.song-more .row { margin-top: 8px; }
+.item.playing { border-color: var(--ok); box-shadow: 0 0 0 1px var(--ok) inset; }
+.item.playing .ja { color: var(--ok); }
+
+/* 循环播放: the bar above the tabs, on every page while a list is on */
+#player:empty { display: none; }
+#player {
+  position: fixed; z-index: 9; left: 50%; transform: translateX(-50%);
+  bottom: calc(58px + env(safe-area-inset-bottom)); width: min(560px, calc(100vw - 16px));
+}
+.pl {
+  display: flex; align-items: center; gap: 4px; background: var(--card); border: 1px solid var(--line);
+  border-radius: 14px; padding: 6px 6px 6px 4px; box-shadow: 0 6px 20px rgba(0, 0, 0, .12);
+}
+.pl.on { border-color: var(--ok); }
+.pl-info {
+  appearance: none; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer;
+  flex: 1; min-width: 0; padding: 2px 6px; display: flex; flex-direction: column; gap: 1px;
+}
+.pl-top { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pl-top b { display: inline-flex; align-items: center; gap: 4px; color: var(--ok); font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl:not(.on) .pl-top b { color: var(--muted); }
+.pl-top svg { width: 13px; height: 13px; }
+.pl-top > span { flex: none; }
+.pl-ja, .pl-zh, .pl-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-ja { font-size: 15px; font-weight: 500; }
+.pl-zh { font-size: 12px; color: var(--muted); }
+.pl-note { font-size: 12px; color: var(--warn); }
+.pl-btns { display: flex; align-items: center; flex: none; }
+.pl-btns button {
+  appearance: none; border: 0; background: none; color: var(--ink); width: 34px; height: 40px; border-radius: 10px;
+  display: grid; place-items: center; cursor: pointer;
+}
+.pl-btns button:active { background: var(--line); }
+.pl-btns .pl-main { width: 44px; height: 44px; border-radius: 99px; background: var(--accent); color: var(--accent-ink); }
+.pl-btns .pl-main svg { width: 20px; height: 20px; }
+.pl-btns button[data-paction="close"] { color: var(--muted); width: 30px; }
+.pl-btns .pl-mode { width: 32px; color: var(--muted); }
+.pl-btns .pl-mode svg { width: 17px; height: 17px; }
+body.has-player main { padding-bottom: calc(170px + env(safe-area-inset-bottom)); }
+body.has-player #main:has(.word-sheet) { padding-bottom: 410px; }
+body.has-player .word-sheet { bottom: calc(136px + env(safe-area-inset-bottom)); }
+body.has-player #toast { bottom: calc(150px + env(safe-area-inset-bottom)); }

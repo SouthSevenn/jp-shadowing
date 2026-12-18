@@ -52,6 +52,23 @@ jobs:
           grep -n "uses-permission" "$M"
           grep -q MODIFY_AUDIO_SETTINGS "$M"
 
+      - name: Background playback (循环播放)
+        # A foreground service reads the list, so it goes on with the screen off.
+        # Its Java files live in native/android; MainActivity registers the plugin.
+        run: |
+          MA=$(find android/app/src/main/java -name MainActivity.java)
+          cp native/android/*.java "$(dirname "$MA")/"
+          sed -i 's/super.onCreate(savedInstanceState);/registerPlugin(PlaylistPlugin.class);\n        super.onCreate(savedInstanceState);/' "$MA"
+          cat "$MA"
+          grep -q "registerPlugin(PlaylistPlugin.class);" "$MA"
+          M=android/app/src/main/AndroidManifest.xml
+          sed -i 's#<uses-permission android:name="android.permission.INTERNET" />#&\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />\n    <uses-permission android:name="android.permission.WAKE_LOCK" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />#' "$M"
+          sed -i 's#</application>#    <service android:name=".PlaylistService" android:exported="false" android:foregroundServiceType="mediaPlayback" />\n    </application>#' "$M"
+          cat "$M"
+          grep -q 'foregroundServiceType="mediaPlayback"' "$M"
+          grep -q FOREGROUND_SERVICE_MEDIA_PLAYBACK "$M"
+          grep -nE "namespace|applicationId" android/app/build.gradle
+
       - name: Signing config
         run: |
           cat >> android/app/build.gradle <<'EOF'

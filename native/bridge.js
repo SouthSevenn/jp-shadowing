@@ -5,6 +5,7 @@ import { SpeechRecognition } from '@capacitor-community/speech-recognition';
 import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { App } from '@capacitor/app';
+import { registerPlugin } from '@capacitor/core';
 
 // Once a listener is registered, Android's back button no longer closes the
 // app by itself; the handler decides (and calls exitApp when it should).
@@ -13,11 +14,19 @@ export const exitApp = () => App.exitApp();
 // The app comes back to the front (from the background or another app).
 export const onResume = (handler) => App.addListener('resume', handler);
 
+// 循环播放: the app's own plugin (native/android/PlaylistPlugin.java) runs a
+// foreground service that reads the list, so it goes on with the screen off.
+const Playlist = registerPlugin('Playlist');
+export const playlistStart = (plan) => Playlist.start(plan);
+export const playlistCommand = (cmd, step = null, value = null) => Playlist.command({ cmd, step, value });
+export const playlistStatus = () => Playlist.status();
+export const onPlaylist = (handler) => Playlist.addListener('playlist', handler);
+
 // The plugin never settles speak() when the utterance is stopped, so the
 // current one is settled here (with null) whenever it is cut off.
 let current = null;
 
-export function speak(text, rate = 1) {
+export function speak(text, rate = 1, lang = 'ja-JP') {
   if (current) current(null);
   return new Promise((resolve) => {
     const finish = (result) => {
@@ -25,7 +34,7 @@ export function speak(text, rate = 1) {
       resolve(result);
     };
     current = finish;
-    TextToSpeech.speak({ text, lang: 'ja-JP', rate, pitch: 1.0, volume: 1.0 })
+    TextToSpeech.speak({ text, lang, rate, pitch: 1.0, volume: 1.0 })
       .then(() => finish(true))
       .catch(() => finish(false));
   });

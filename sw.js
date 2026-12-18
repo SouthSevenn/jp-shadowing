@@ -1,5 +1,5 @@
 // Offline support: network first, cached copy when offline.
-const CACHE = 'jps-0.8.0';
+const CACHE = 'jps-0.9.0';
 const ASSETS = [
   './',
   './index.html',
@@ -17,6 +17,7 @@ const ASSETS = [
   './js/furigana.js',
   './js/quiz.js',
   './js/words.js',
+  './js/player.js',
   './icons/icon-192.png',
   './icons/icon-512.png',
 ];

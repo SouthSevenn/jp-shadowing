@@ -9,8 +9,9 @@ import { scoreSpeech } from './score.js';
 import { rubyHtml, hintNotes, pruneHint } from './furigana.js';
 import { wordUnits, wordsHtml, pruneGloss } from './words.js';
 import { PASS, RETRY_COST, REACT, SELF, sentenceScore, pickRound, roundSummary, GRADE_WORDS } from './quiz.js';
+import * as player from './player.js';
 
-const VERSION = '0.8.0';
+const VERSION = '0.9.0';
 const REPO = 'SouthSevenn/jp-shadowing';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -28,7 +29,8 @@ const state = {
   shadow: { id: null, looping: false, hideJa: false, peek: false, level: 'all', heard: null, listening: false, holding: false, finishing: false, live: '', recording: false, word: null, editing: null },
   // word: the word tapped in the 跟读 sentence { id, i, looping, n, listening, heard }
   // editing: the sentence being changed { id, ja, zh, hint, gloss } (what is typed so far)
-  lib: { q: '', open: null, level: 'all' },
+  // pl: the 歌单 that is open (a section name, '*' for all); setOpen: its 播放设置 are unfolded
+  lib: { q: '', open: null, level: 'all', pl: null, setOpen: false },
   msg: null, // { kind: 'ok' | 'err' | 'info', text } on the import page
 };
 let loopToken = 0;
@@ -50,7 +52,11 @@ function fmtTime(iso) {
   return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+// 循环播放 makes way for anything else that speaks or listens.
+const hush = () => player.pause();
+
 async function say(text, slow = false) {
+  hush();
   const st = store.getSettings();
   const ok = await speech.speak(text, { rate: slow ? Math.max(0.5, st.rate * 0.7) : st.rate, voiceURI: st.voiceURI });
   if (ok === false) toast('没有朗读出声音。去「导入·设置」看看日语语音，或者调大音量。');
@@ -62,8 +68,7 @@ const LEVELS = ['未评', '生疏', '能说', '熟练'];
 const levelBadge = (lv) => (lv ? `<span class="badge lv${lv}">${LEVELS[lv]}</span>` : '');
 const levelMatch = (filter) => (s) => filter === 'all' || store.getLevel(s.id) === Number(filter);
 
-function levelChips(current, action) {
-  const all = store.getSentences();
+function levelChips(current, action, all = store.getSentences()) {
   const counts = [0, 0, 0, 0];
   for (const s of all) counts[store.getLevel(s.id)]++;
   const opts = [['all', '全部', all.length], ...LEVELS.map((name, i) => [String(i), name, counts[i]])];
@@ -136,6 +141,7 @@ function render() {
   main.classList.toggle('swipeable', state.tab === 'shadow');
   if (state.tab === 'library') renderLibList();
   if (state.tab === 'settings' && isNative) checkNativeVoice();
+  markPlaying();
 }
 
 async function checkNativeVoice() {
@@ -401,6 +407,7 @@ async function quizListen() {
   if (!cur || !s || cur.listening || cur.revealed) return;
   quizPress(cur);
   Object.assign(cur, { listening: true, miss: false });
+  hush();
   speech.stop();
   render();
   let text = null;
@@ -794,6 +801,7 @@ async function wordListen() {
   if (!w || !u || w.listening) return;
   stopWordLoop();
   stopMedia();
+  hush();
   Object.assign(w, { listening: true, heard: null });
   render();
   let text = null;
@@ -854,6 +862,7 @@ async function toggleRecord() {
   const s = currentShadow();
   if (!s) return;
   stopLoop();
+  hush();
   try {
     await recorder.start(s.id, {
       onAutoStop: () => {
@@ -880,6 +889,7 @@ async function playMine() {
   const s = currentShadow();
   const r = recorder.lastRecording();
   if (!s || !r || r.id !== s.id) return;
+  hush();
   speech.stop();
   if ((await recorder.play(r)) === false) toast('录音放不出来，再录一次试试。');
 }
@@ -903,6 +913,7 @@ async function shadowListen() {
   if (!s || sh.listening) return;
   stopLoop();
   stopMedia();
+  hush();
   sh.listening = true;
   sh.heard = null;
   render();
@@ -941,6 +952,7 @@ function holdBegin(kind) {
     target.miss = false;
     speech.stop();
   }
+  hush();
   Object.assign(target, { listening: true, holding: true, finishing: false, live: '', heard: null });
   navigator.vibrate?.(12);
   render();
@@ -1071,27 +1083,89 @@ function setShadowLevelFilter(v) {
   render();
 }
 
-// ----- library
+// ----- library: 歌单 (one per 千句帐 group, plus 全部句子) and 循环播放 (js/player.js)
+
+const ICON = {
+  listen: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1v-6h3zM3 19a2 2 0 0 0 2 2h1v-6H3z"/></svg>',
+  play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l12-7.5z" class="fill"/></svg>',
+  pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5h3.5v15H7zM13.5 4.5H17v15h-3.5z" class="fill"/></svg>',
+  prev: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5v14"/><path d="M19 5.5v13L9 12z" class="fill"/></svg>',
+  next: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 5v14"/><path d="M5 5.5v13L15 12z" class="fill"/></svg>',
+  close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  more: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6" class="fill"/><circle cx="12" cy="12" r="1.6" class="fill"/><circle cx="19" cy="12" r="1.6" class="fill"/></svg>',
+  back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
+  // 播放模式
+  list: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/></svg>',
+  one: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/><path d="M11 10.5l1.5-1v5.5" stroke-width="1.8"/></svg>',
+  shuffle: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3h5v5"/><path d="M4 20L21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg>',
+};
+
+const ALL = '*'; // the 全部句子 歌单
+const secCode = (sec) => (sec === ALL ? '全部' : sec.split(/[\s・]/)[0] || sec);
+const secName = (sec) => (sec === ALL ? '全部句子' : sec.slice(secCode(sec).length).trim() || sec);
+const inSec = (sec) => (s) => sec === ALL || (s.section || '未分类') === sec;
+
+// The 歌单 in 千句帐 order: [{ key, code, name, items }].
+function playlists(all) {
+  const m = new Map();
+  for (const s of all) {
+    const k = s.section || '未分类';
+    if (!m.has(k)) m.set(k, []);
+    m.get(k).push(s);
+  }
+  return [{ key: ALL, items: all }, ...[...m].map(([key, items]) => ({ key, items }))].map((x) => ({ ...x, code: secCode(x.key), name: secName(x.key) }));
+}
+
+// The cover: the group's code on a colour of its own.
+function coverHtml(key, big = false) {
+  const code = secCode(key);
+  const hue = key === ALL ? 215 : ({ A: 220, B: 160, C: 35, D: 275, E: 15 }[code[0]] ?? 190) + (parseInt(code.slice(1), 10) || 0) * 23;
+  return `<span class="cover ${big ? 'big' : ''}" style="--h:${hue % 360}"><b>${esc(code)}</b><span class="eq" aria-hidden="true"><i></i><i></i><i></i></span></span>`;
+}
+
+const levelSummary = (items) => {
+  const c = [0, 0, 0, 0];
+  for (const s of items) c[store.getLevel(s.id)]++;
+  return [c[1] && `生疏 ${c[1]}`, c[2] && `能说 ${c[2]}`, c[3] && `熟练 ${c[3]}`].filter(Boolean).join(' · ');
+};
+
+const playingMeta = () => player.current()?.meta || null;
 
 function viewLibrary() {
   const all = store.getSentences();
   if (!all.length) return viewEmpty();
+  if (state.lib.pl && !all.some(inSec(state.lib.pl))) state.lib.pl = null; // the group is gone
+  if (state.lib.pl) return viewPlaylist(all);
   const t = store.today();
   const fresh = all.filter((s) => store.getAdded(s.id) === t).length;
   const tested = all.filter((s) => store.getTest(s.id)).length;
   return `
   <input type="search" placeholder="搜日语、中文或编号" value="${esc(state.lib.q)}" data-input="lib-q">
-  ${levelChips(state.lib.level, 'lib-level')}
   <p class="muted">共 ${all.length} 句 · 今天新加 ${fresh} · 测过 ${tested}</p>
   <div id="lib-list"></div>`;
 }
 
+// 句库 home: the 歌单, or what the search finds.
 function renderLibList() {
   const el = $('#lib-list');
   if (!el) return;
+  const all = store.getSentences();
   const q = state.lib.q.trim().toLowerCase();
-  const lv = levelMatch(state.lib.level);
-  const list = store.getSentences().filter((s) => lv(s) && (!q || [s.ja, s.zh, s.id, s.hint, s.section].some((x) => (x || '').toLowerCase().includes(q))));
+  if (!q) {
+    const on = playingMeta();
+    el.innerHTML = `
+    <h3 class="pls-title">歌单 <small>点开看句子，点一句就从那句开始放</small></h3>
+    <div class="pls">${playlists(all).map((pl) => `
+      <div class="pl-card ${on?.pl === pl.key ? 'live' : ''}" role="button" tabindex="0" data-action="pl-open" data-v="${esc(pl.key)}">
+        ${coverHtml(pl.key)}
+        <span class="pl-meta"><b>${esc(pl.name)}</b><small>${pl.items.length} 句${levelSummary(pl.items) ? ` · ${levelSummary(pl.items)}` : ''}</small></span>
+        <button class="pl-go" data-action="pl-play" data-v="${esc(pl.key)}" aria-label="播放「${esc(pl.name)}」">${ICON.play}</button>
+      </div>`).join('')}
+    </div>`;
+    markPlaying();
+    return;
+  }
+  const list = all.filter((s) => [s.ja, s.zh, s.id, s.hint, s.section].some((x) => (x || '').toLowerCase().includes(q)));
   if (!list.length) {
     el.innerHTML = '<p class="muted center">没有找到</p>';
     return;
@@ -1105,11 +1179,50 @@ function renderLibList() {
   el.innerHTML = [...groups].map(([sec, items]) => `
     <div class="lib-group">
       <h3><span>${esc(sec)}</span><small>${items.length}</small></h3>
-      <ul>${items.map(libItem).join('')}</ul>
+      <ul class="songs">${items.map((s) => songRow(s, -1)).join('')}</ul>
     </div>`).join('');
+  markPlaying();
 }
 
-function libItem(s) {
+// One 歌单: header, 熟练度 filter (it also decides what plays), the sentences.
+function viewPlaylist(all) {
+  const key = state.lib.pl;
+  const st = store.getSettings();
+  const pool = all.filter(inSec(key));
+  const items = pool.filter(levelMatch(state.lib.level));
+  const mode = st.playMode in player.MODES ? st.playMode : 'list';
+  const g = player.GAPS[st.playGap] || player.GAPS.short;
+  const opt = (k, v, label) => `<button class="chip ${st[k] === v ? 'on' : ''}" data-action="play-opt" data-k="${k}" data-v="${v}">${label}</button>`;
+  const zhOk = speech.hasChineseVoice();
+  const lvName = state.lib.level === 'all' ? '' : ` · ${LEVELS[Number(state.lib.level)]}`;
+  return `
+  <button class="btn small ghost back" data-action="pl-back">${ICON.back}歌单</button>
+  <section class="card pl-head">
+    <div class="pl-hero">
+      ${coverHtml(key, true)}
+      <div><h2>${esc(secName(key))}</h2><p class="muted">${pool.length} 句${levelSummary(pool) ? ` · ${levelSummary(pool)}` : ''}</p></div>
+    </div>
+    <div class="pl-actions">
+      <button class="btn primary" data-action="pl-play" data-v="${esc(key)}" ${items.length ? '' : 'disabled'}>${ICON.play}播放${lvName ? `「${lvName.slice(3)}」` : '全部'}（${items.length}）</button>
+      <button class="btn mode-btn" data-action="play-mode" aria-label="播放模式：${player.MODES[mode]}，点一下换">${ICON[mode]}${player.MODES[mode]}</button>
+    </div>
+    <details class="pl-set" data-details="pl-set" ${state.lib.setOpen ? 'open' : ''}>
+      <summary>播放设置：每句读 ${st.playRepeat} 遍 · 读完停 ${g.label}${st.playZh && zhOk ? ' · 先读中文' : ''}</summary>
+      <div class="opt-row"><span>每句读</span><div class="chips">${[1, 2, 3].map((v) => opt('playRepeat', v, `${v} 遍`)).join('')}</div></div>
+      <div class="opt-row"><span>读完停</span><div class="chips">${Object.entries(player.GAPS).map(([k, x]) => opt('playGap', k, x.label)).join('')}</div></div>
+      <label class="check"><input type="checkbox" data-setting="playZh" ${st.playZh && zhOk ? 'checked' : ''} ${zhOk ? '' : 'disabled'}>每句先读一遍中文意思${zhOk ? '' : '（这个浏览器没有中文声音）'}</label>
+      <p class="muted small">${isNative
+        ? '锁屏、切到别的 App 也会接着放；通知栏里能暂停、下一句、停止。在 App 里朗读、录音、打分时自动暂停。'
+        : '网页版放的时候屏幕保持常亮，锁屏或切走就停。想锁屏听，用 App 版。'}</p>
+    </details>
+  </section>
+  ${levelChips(state.lib.level, 'lib-level', pool)}
+  ${items.length ? `<ol class="songs">${items.map((s, i) => songRow(s, i)).join('')}</ol>` : '<p class="muted center">这个歌单里没有这一档的句子</p>'}`;
+}
+
+// A sentence as a 歌: in a 歌单 (i ≥ 0) a tap plays from it; in search results a tap unfolds it.
+// ⋯ unfolds it either way: 读音、替换、成绩, 朗读 / 去跟读.
+function songRow(s, i) {
   const open = state.lib.open === s.id;
   const reps = store.getReps(s.id);
   const sc = store.getScore(s.id);
@@ -1118,21 +1231,142 @@ function libItem(s) {
   const badge = te
     ? `<span class="badge ${te.last >= PASS ? 'learning' : te.last >= 60 ? 'due' : 'lv1'}">测 ${te.last}</span>`
     : store.getAdded(s.id) === store.today() ? '<span class="badge new">今天新加</span>' : '';
+  const inList = i >= 0;
   return `
-  <li class="item ${open ? 'open' : ''}" data-action="lib-toggle" data-id="${esc(s.id)}">
-    <div class="item-top"><span>${esc(labelId(s))}</span><span class="badges">${s.edited ? '<span class="badge due">改过</span>' : ''}${levelBadge(store.getLevel(s.id))}${badge}</span></div>
-    <p class="ja" lang="ja">${jaHtml(s)}</p>
-    <p class="zh" lang="zh-CN">${esc(s.zh)}</p>
-    ${stats ? `<p class="item-stats">${stats}</p>` : ''}
-    ${open ? `
-      ${hintHtml(s)}
-      ${s.swap ? `<p class="hint"><span>替换</span>${esc(s.swap)}</p>` : ''}
-      <div class="row">
-        <button class="btn small" data-action="speak-id" data-id="${esc(s.id)}">▶ 朗读</button>
-        <button class="btn small" data-action="to-shadow" data-id="${esc(s.id)}">去跟读</button>
+  <li class="item song ${open ? 'open' : ''}" data-action="${inList ? 'song-play' : 'lib-toggle'}" data-id="${esc(s.id)}">
+    ${inList ? `<span class="no"><b>${i + 1}</b><span class="eq" aria-hidden="true"><i></i><i></i><i></i></span></span>` : ''}
+    <div class="song-body">
+      <div class="item-top"><span>${esc(labelId(s))}</span><span class="badges">${s.edited ? '<span class="badge due">改过</span>' : ''}${levelBadge(store.getLevel(s.id))}${badge}</span></div>
+      <p class="ja" lang="ja">${jaHtml(s)}</p>
+      <p class="zh" lang="zh-CN">${esc(s.zh)}</p>
+      ${open ? `
+      <div class="song-more" data-action="none">
+        ${stats ? `<p class="item-stats">${stats}</p>` : ''}
+        ${hintHtml(s)}
+        ${s.swap ? `<p class="hint"><span>替换</span>${esc(s.swap)}</p>` : ''}
+        <div class="row">
+          <button class="btn small" data-action="speak-id" data-id="${esc(s.id)}">▶ 朗读一遍</button>
+          <button class="btn small" data-action="to-shadow" data-id="${esc(s.id)}">去跟读</button>
+          ${inList ? '' : `<button class="btn small" data-action="play-from" data-id="${esc(s.id)}">从这句开始放</button>`}
+        </div>
       </div>` : ''}
+    </div>
+    <button class="more" data-action="lib-toggle" data-id="${esc(s.id)}" aria-label="${open ? '收起' : '展开'}" aria-expanded="${open}">${ICON.more}</button>
   </li>`;
 }
+
+// Plays 歌单 key (only the sentences at 熟练度 level), from sentence fromId if given.
+function startPlay(key, level = 'all', fromId = null) {
+  const st = store.getSettings();
+  const items = store.getSentences().filter(inSec(key)).filter(levelMatch(level));
+  if (!items.length) {
+    toast('这个歌单里没有句子');
+    return;
+  }
+  cancelHold();
+  stopLoop();
+  stopMedia();
+  player.start({
+    title: `${secCode(key) === '全部' ? '全部句子' : `${secCode(key)} ${secName(key)}`}${level === 'all' ? '' : ` · ${LEVELS[Number(level)]}`}`,
+    meta: { pl: key, level },
+    items,
+    mode: st.playMode in player.MODES ? st.playMode : 'list',
+    fromId,
+    opts: {
+      repeat: st.playRepeat,
+      gap: st.playGap,
+      zh: st.playZh && speech.hasChineseVoice(),
+      rate: st.rate,
+      gapFactor: st.gapFactor,
+      voiceURI: st.voiceURI,
+    },
+  });
+}
+
+function playOpts() {
+  const st = store.getSettings();
+  return { repeat: st.playRepeat, gap: st.playGap, zh: st.playZh && speech.hasChineseVoice() };
+}
+
+function cycleMode() {
+  const cur = store.getSettings().playMode;
+  const i = player.MODE_ORDER.indexOf(cur);
+  const mode = player.MODE_ORDER[(i + 1) % player.MODE_ORDER.length];
+  store.setSetting('playMode', mode);
+  player.setMode(mode);
+  toast(player.MODES[mode]);
+  if (state.tab === 'library' && state.lib.pl) render();
+  else renderPlayer();
+}
+
+function markPlaying() {
+  const id = player.now()?.item.id;
+  document.querySelectorAll('.item.playing').forEach((el) => { if (el.dataset.id !== id) el.classList.remove('playing'); });
+  if (id) document.querySelectorAll(`.item[data-id="${CSS.escape(id)}"]`).forEach((el) => el.classList.add('playing'));
+  const on = playingMeta()?.pl;
+  document.querySelectorAll('.pl-card').forEach((el) => el.classList.toggle('live', el.dataset.v === on));
+  const head = $('.pl-head .cover');
+  if (head) head.classList.toggle('live', !!on && on === state.lib.pl);
+}
+
+function renderPlayer() {
+  const el = $('#player');
+  const cur = player.now();
+  const p = player.current();
+  document.body.classList.toggle('has-player', !!cur);
+  document.body.classList.toggle('player-paused', !!cur && p.status !== 'playing');
+  if (!cur) {
+    el.innerHTML = '';
+    markPlaying();
+    return;
+  }
+  const { item, step } = cur;
+  const playing = p.status === 'playing';
+  const pos = `${step.k + 1} / ${p.items.length}${step.rep < 0 ? ' · 中文' : step.rep > 0 ? ` · 第 ${step.rep + 1} 遍` : ''}`;
+  el.innerHTML = `
+  <div class="pl ${playing ? 'on' : ''}">
+    <button class="pl-info" data-paction="locate" aria-label="在句库里看这句">
+      <span class="pl-top"><b>${ICON.listen}${esc(p.title)}</b><span>${playing ? '' : '已暂停 · '}${pos}</span></span>
+      <span class="pl-ja" lang="ja">${esc(item.ja)}</span>
+      ${p.note ? `<span class="pl-note">${esc(p.note)}</span>` : `<span class="pl-zh">${esc(item.zh)}</span>`}
+    </button>
+    <div class="pl-btns">
+      <button class="pl-mode" data-paction="mode" aria-label="播放模式：${player.MODES[p.mode]}，点一下换">${ICON[p.mode]}</button>
+      <button data-paction="prev" aria-label="上一句">${ICON.prev}</button>
+      <button class="pl-main" data-paction="${playing ? 'pause' : 'resume'}" aria-label="${playing ? '暂停' : '继续'}">${playing ? ICON.pause : ICON.play}</button>
+      <button data-paction="next" aria-label="下一句">${ICON.next}</button>
+      <button data-paction="close" aria-label="停止循环播放">${ICON.close}</button>
+    </div>
+  </div>`;
+  markPlaying();
+}
+
+const playerActions = {
+  mode: cycleMode,
+  prev: () => player.skip(-1),
+  next: () => player.skip(1),
+  pause: () => player.pause(),
+  resume: () => {
+    cancelHold();
+    stopLoop();
+    stopMedia();
+    player.resume();
+  },
+  close: () => player.stop(),
+  // Opens the 歌单 being played and scrolls to the sentence.
+  locate: () => {
+    const id = player.now()?.item.id;
+    const meta = playingMeta();
+    if (!id || !meta) return;
+    if (state.tab !== 'library' || state.lib.pl !== meta.pl || state.lib.level !== meta.level || state.lib.q) {
+      state.lib.pl = meta.pl;
+      state.lib.level = meta.level;
+      state.lib.q = '';
+      switchTab('library');
+    }
+    document.querySelector(`.item[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  },
+};
 
 // ----- import & settings
 
@@ -1415,6 +1649,41 @@ const actions = {
     const s = store.getSentence(el.dataset.id);
     if (s) say(s.ja);
   },
+  'pl-open': (el) => {
+    Object.assign(state.lib, { pl: el.dataset.v, level: 'all', open: null });
+    render();
+    window.scrollTo(0, 0);
+  },
+  'pl-back': () => {
+    Object.assign(state.lib, { pl: null, level: 'all', open: null });
+    render();
+    window.scrollTo(0, 0);
+  },
+  'pl-play': (el) => {
+    const key = el.dataset.v;
+    startPlay(key, state.lib.pl === key ? state.lib.level : 'all');
+  },
+  'song-play': (el) => {
+    const meta = player.current()?.meta;
+    const p = player.current();
+    if (meta && meta.pl === state.lib.pl && meta.level === state.lib.level && player.now().item.id === el.dataset.id) {
+      if (p.status !== 'playing') playerActions.resume();
+      return;
+    }
+    startPlay(state.lib.pl, state.lib.level, el.dataset.id);
+  },
+  'play-mode': cycleMode,
+  'play-opt': (el) => {
+    const v = el.dataset.k === 'playRepeat' ? Number(el.dataset.v) : el.dataset.v;
+    if (store.getSettings()[el.dataset.k] === v) return;
+    store.setSetting(el.dataset.k, v);
+    render();
+    player.setOpts(playOpts());
+  },
+  'play-from': (el) => {
+    const s = store.getSentence(el.dataset.id);
+    if (s) startPlay(s.section || '未分类', 'all', s.id);
+  },
   'to-shadow': (el) => {
     state.shadow.id = el.dataset.id;
     state.shadow.peek = false;
@@ -1504,7 +1773,8 @@ const actions = {
   },
   'lib-toggle': (el) => {
     state.lib.open = state.lib.open === el.dataset.id ? null : el.dataset.id;
-    renderLibList();
+    if (state.lib.pl && !state.lib.q) render();
+    else renderLibList();
   },
   'gh-sync': () => ghSync(true),
   'gh-sync-quick': () => ghSync(false),
@@ -1643,7 +1913,10 @@ function bind() {
         t.value = v;
       }
       store.setSetting(t.dataset.setting, v);
-      toast('已保存');
+      if (t.dataset.setting === 'playZh') {
+        render();
+        player.setOpts(playOpts());
+      } else toast('已保存');
     }
     if (t.dataset.change === 'sh-pick') moveShadowTo(t.value);
     if (t.id === 'file-import' && t.files[0]) {
@@ -1655,6 +1928,16 @@ function bind() {
     }
     if (t.id === 'backup-import' && t.files[0]) importBackup(t.files[0]);
   });
+
+  main.addEventListener('toggle', (e) => {
+    if (e.target.dataset?.details === 'pl-set') state.lib.setOpen = e.target.open;
+  }, true);
+
+  $('#player').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-paction]');
+    if (b) playerActions[b.dataset.paction]?.();
+  });
+  player.onChange(renderPlayer);
 
   document.querySelector('.tabbar').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-tab]');
@@ -1696,6 +1979,7 @@ nativeApi().then((n) => {
       closeWord();
       render();
     } else if (state.tab === 'test' && state.quiz.run) quizQuit();
+    else if (state.tab === 'library' && state.lib.pl) actions['pl-back']();
     else if (state.tab !== 'test') switchTab('test');
     else n.exitApp();
   });

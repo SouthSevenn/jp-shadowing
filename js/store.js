@@ -17,7 +17,11 @@ const KEYS = {
   github: 'jps.github.v1',
 };
 
-const DEFAULTS = { testSize: 50, rate: 0.9, voiceURI: '', autoPlay: true, gapFactor: 1.3, shadowTarget: 100, furigana: true, autoSync: true };
+const DEFAULTS = {
+  testSize: 50, rate: 0.9, voiceURI: '', autoPlay: true, gapFactor: 1.3, shadowTarget: 100, furigana: true, autoSync: true,
+  // 循环播放 in 句库: 列表循环 / 单曲循环 / 随机播放, readings per sentence, the pause, Chinese first
+  playMode: 'list', playRepeat: 1, playGap: 'short', playZh: false,
+};
 const GITHUB_DEFAULTS = { owner: '', repo: '', branch: 'main', path: '千句帐.md', token: '', lastSync: '' };
 
 const load = (key, fallback) => {
